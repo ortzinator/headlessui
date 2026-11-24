@@ -84,6 +84,8 @@ interface Move {
   key: keyof typeof KEYS
   dir: Dir
   expectedFocus: string
+  /** Root attributes, such as `min`/`max`. */
+  bounds?: string
 }
 
 const KEYS = {
@@ -142,6 +144,38 @@ const BOTH: Omit<Move, 'dir'>[] = [
   { start: '2026-11-10', key: 'Enter', expectedFocus: '2026-11-10' },
   { start: '2026-11-10', key: 'Space', expectedFocus: '2026-11-10' },
   { start: '2026-11-10', key: 'Escape', expectedFocus: '2026-11-10' },
+
+  // Bounds: a move that would pass `min`/`max` stops at the bound
+  {
+    start: '2026-11-10',
+    key: 'ArrowDown',
+    bounds: 'max="2026-11-14"',
+    expectedFocus: '2026-11-14',
+  },
+  { start: '2026-11-10', key: 'ArrowUp', bounds: 'min="2026-11-05"', expectedFocus: '2026-11-05' },
+  { start: '2026-11-12', key: 'Home', bounds: 'min="2026-11-11"', expectedFocus: '2026-11-11' },
+  { start: '2026-11-12', key: 'End', bounds: 'max="2026-11-13"', expectedFocus: '2026-11-13' },
+  { start: '2026-11-10', key: 'PageDown', bounds: 'max="2026-11-20"', expectedFocus: '2026-11-20' },
+  { start: '2026-11-10', key: 'PageUp', bounds: 'min="2026-10-25"', expectedFocus: '2026-10-25' },
+  {
+    start: '2026-11-10',
+    key: 'Shift+PageDown',
+    bounds: 'max="2027-03-01"',
+    expectedFocus: '2027-03-01',
+  },
+  {
+    start: '2026-11-10',
+    key: 'Shift+PageUp',
+    bounds: 'min="2026-01-01"',
+    expectedFocus: '2026-01-01',
+  },
+  {
+    start: '2026-11-20',
+    key: 'ArrowDown',
+    bounds: 'max="2026-11-20"',
+    expectedFocus: '2026-11-20',
+  },
+  { start: '2026-11-05', key: 'ArrowUp', bounds: 'min="2026-11-05"', expectedFocus: '2026-11-05' },
 ]
 
 const MOVES: Move[] = [
@@ -160,6 +194,34 @@ const MOVES: Move[] = [
   { start: '2026-11-30', key: 'ArrowLeft', dir: 'rtl', expectedFocus: '2026-12-01' },
   { start: '2027-01-01', key: 'ArrowRight', dir: 'rtl', expectedFocus: '2026-12-31' },
   { start: '2026-12-31', key: 'ArrowLeft', dir: 'rtl', expectedFocus: '2027-01-01' },
+  {
+    start: '2026-11-10',
+    key: 'ArrowRight',
+    dir: 'ltr',
+    bounds: 'max="2026-11-10"',
+    expectedFocus: '2026-11-10',
+  },
+  {
+    start: '2026-11-10',
+    key: 'ArrowLeft',
+    dir: 'ltr',
+    bounds: 'min="2026-11-10"',
+    expectedFocus: '2026-11-10',
+  },
+  {
+    start: '2026-11-10',
+    key: 'ArrowRight',
+    dir: 'rtl',
+    bounds: 'min="2026-11-10"',
+    expectedFocus: '2026-11-10',
+  },
+  {
+    start: '2026-11-10',
+    key: 'ArrowLeft',
+    dir: 'rtl',
+    bounds: 'max="2026-11-10"',
+    expectedFocus: '2026-11-10',
+  },
   ...BOTH.flatMap((move) => (['ltr', 'rtl'] as Dir[]).map((dir) => ({ ...move, dir }))),
 ]
 
@@ -169,20 +231,22 @@ function rootStyle(dir: Dir) {
 
 describe('Keys', () => {
   // Jest 26 doesn't interpolate `$key` in titles, so the fields go first as `%s` arguments.
-  it.each(MOVES.map((move) => [move.key, move.start, move.dir, move.expectedFocus, move] as const))(
-    '%s from %s (%s) focuses %s',
-    async (_key, _start, _dir, _expectedFocus, move) => {
-      renderCalendar(`default-value="${move.start}" ${rootStyle(move.dir)}`)
-      await nextTick()
-      await focus(getCalendarCell(label(move.start)))
+  it.each(
+    MOVES.map(
+      (move) =>
+        [move.key, move.start, move.dir, move.bounds ?? '', move.expectedFocus, move] as const
+    )
+  )('%s from %s (%s) %s focuses %s', async (_key, _start, _dir, _bounds, _expectedFocus, move) => {
+    renderCalendar(`default-value="${move.start}" ${move.bounds ?? ''} ${rootStyle(move.dir)}`)
+    await nextTick()
+    await focus(getCalendarCell(label(move.start)))
 
-      await press(KEYS[move.key])
-      await nextTick()
+    await press(KEYS[move.key])
+    await nextTick()
 
-      assertCalendarTabStop(label(move.expectedFocus), { active: true })
-      assertCalendarGrid({ name: monthName(move.expectedFocus) })
-    }
-  )
+    assertCalendarTabStop(label(move.expectedFocus), { active: true })
+    assertCalendarGrid({ name: monthName(move.expectedFocus) })
+  })
 })
 
 describe('Selection by key', () => {

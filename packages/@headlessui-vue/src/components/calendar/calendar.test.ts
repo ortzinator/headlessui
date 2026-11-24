@@ -279,6 +279,8 @@ describe('Slot props and state', () => {
       selected: false,
       today: false,
       focused: false,
+      disabled: false,
+      outOfRange: false,
       outsideMonth: true,
     })
     expect(month.weeks[1][0]).toMatchObject({ date: '2026-11-02', selected: true, focused: true })

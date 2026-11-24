@@ -1,8 +1,10 @@
 import {
+  cloneVNode,
   computed,
   defineComponent,
   h,
   inject,
+  isVNode,
   nextTick,
   provide,
   ref,
@@ -23,6 +25,8 @@ import {
   addMonths,
   addMonthsToMonth,
   addYears,
+  compareDates,
+  compareMonths,
   dayOfWeek,
   endOfWeek,
   isDate,
@@ -51,6 +55,10 @@ export interface Day {
   today: boolean
   /** Holds the roving tab stop. */
   focused: boolean
+  /** `isDateDisabled` returns true, or the root is `disabled`. */
+  disabled: boolean
+  /** Before `min` or after `max`. */
+  outOfRange: boolean
   outsideMonth: boolean
 }
 
@@ -97,6 +105,11 @@ interface CalendarState {
   focusedDate: Ref<IsoDate>
   formatters: ComputedRef<Formatters>
   weekend: ComputedRef<Weekday[]>
+  /** The root's `disabled`. */
+  disabled: ComputedRef<boolean>
+  isOutOfRange(date: IsoDate): boolean
+  /** `isDateDisabled`, or the root's `disabled`. */
+  isDisabled(date: IsoDate): boolean
   /** Picks `date` as the value. */
   select(date: IsoDate): void
   /** Moves the roving tab stop, and DOM focus, to `date`, showing its month. */
@@ -104,7 +117,9 @@ interface CalendarState {
   /** The date a key moves focus to from `date`, or `null` when the key doesn't move focus. */
   target(date: IsoDate, event: KeyboardEvent): IsoDate | null
   /** Moves the visible months by `amount` and announces the heading. DOM focus stays put. */
-  page(amount: number): void
+  page(amount: -1 | 1): void
+  /** Whether `page(amount)` is blocked by the bounds or the root's `disabled`. */
+  isPageDisabled(amount: -1 | 1): boolean
 }
 
 let CalendarContext = Symbol('CalendarContext') as InjectionKey<CalendarState>
@@ -123,6 +138,7 @@ function useContext<T>(key: InjectionKey<T>, component: string, parent: string) 
 /** A cell's state, resolved against the month of the grid that shows it. */
 function resolveDay(api: CalendarState, month: IsoMonth, date: IsoDate): Day {
   let outsideMonth = monthOf(date) !== month
+  let outOfRange = api.isOutOfRange(date)
   return {
     date,
     label: api.formatters.value.dayLabel(date),
@@ -130,7 +146,9 @@ function resolveDay(api: CalendarState, month: IsoMonth, date: IsoDate): Day {
     weekend: api.weekend.value.includes(dayOfWeek(date)),
     selected: api.value.value === date,
     today: api.today.value === date,
-    focused: !outsideMonth && api.focusedDate.value === date,
+    focused: !outsideMonth && !outOfRange && !api.disabled.value && api.focusedDate.value === date,
+    disabled: api.isDisabled(date),
+    outOfRange,
     outsideMonth,
   }
 }
@@ -155,6 +173,13 @@ export let Calendar = defineComponent({
     locale: { type: String, default: undefined },
     /** 0 = Sunday … 6 = Saturday. Defaults to the locale's first day, else Monday. */
     weekStartsOn: { type: Number as PropType<Weekday>, default: undefined },
+    /** No cell takes focus or accepts a click, and Prev/Next are disabled. */
+    disabled: { type: Boolean, default: false },
+    // Inclusive bounds. Not type-checked by Vue: an invalid bound gets our own warning and is ignored.
+    min: { type: null as unknown as PropType<IsoDate>, default: undefined },
+    max: { type: null as unknown as PropType<IsoDate>, default: undefined },
+    /** Marks Disabled dates: they still take focus, but can't be selected. */
+    isDateDisabled: { type: Function as PropType<(date: IsoDate) => boolean>, default: undefined },
   },
   inheritAttrs: false,
   setup(props, { emit, attrs, slots }) {
@@ -178,9 +203,57 @@ export let Calendar = defineComponent({
       { immediate: true }
     )
 
+    // An invalid bound is ignored, and `min > max` ignores both.
+    let bounds = computed(() => {
+      let min = isDate(props.min) ? props.min : null
+      let max = isDate(props.max) ? props.max : null
+      if (min !== null && max !== null && compareDates(min, max) > 0)
+        return { min: null, max: null }
+      return { min, max }
+    })
+
+    watch(
+      () => [props.min, props.max] as const,
+      ([min, max]) => {
+        if (!__DEV__) return
+        for (let [name, bound] of [
+          ['min', min],
+          ['max', max],
+        ] as const) {
+          if (bound == null || isDate(bound)) continue
+          console.warn(
+            `<Calendar /> received an invalid ${name}: ${JSON.stringify(bound)}. ` +
+              `Expected a YYYY-MM-DD date. The ${name} is ignored.`
+          )
+        }
+        if (isDate(min) && isDate(max) && compareDates(min, max) > 0) {
+          console.warn(
+            `<Calendar /> received a min (${min}) after its max (${max}). Both are ignored.`
+          )
+        }
+      },
+      { immediate: true }
+    )
+
+    function isOutOfRange(date: IsoDate) {
+      let { min, max } = bounds.value
+      return (min !== null && date < min) || (max !== null && date > max)
+    }
+
+    /** The nearest date to `date` within the bounds. */
+    function clamp(date: IsoDate): IsoDate {
+      let { min, max } = bounds.value
+      if (min !== null && date < min) return min
+      if (max !== null && date > max) return max
+      return date
+    }
+
     let today = ref(localToday())
-    // The roving tab stop. Keys and clicks move it through `api.focus`.
-    let focusedDate = ref<IsoDate>(value.value ?? today.value)
+    // The roving tab stop. Keys and clicks move it through `api.focus`. It starts on the value if it's
+    // in range, else today if it's in range, else the nearest bound.
+    let focusedDate = ref<IsoDate>(
+      value.value !== null && !isOutOfRange(value.value) ? value.value : clamp(today.value)
+    )
     // TODO("Controlled visible month"): the `visibleMonth` prop.
     let firstMonth = ref<IsoMonth>(monthOf(focusedDate.value))
 
@@ -213,11 +286,19 @@ export let Calendar = defineComponent({
       focusedDate,
       formatters,
       weekend: computed(() => localeWeek.value.weekend),
+      disabled: computed(() => props.disabled),
+      isOutOfRange,
+      isDisabled(date) {
+        return props.disabled || (props.isDateDisabled?.(date) ?? false)
+      },
       select(date) {
         if (value.value === date) return
+        if (isOutOfRange(date) || api.isDisabled(date)) return
         theirOnChange(date)
       },
       focus(date) {
+        if (props.disabled) return
+        date = clamp(date)
         focusedDate.value = date
         // TODO("Multiple months"): shift the window just far enough.
         showMonth(monthOf(date))
@@ -249,13 +330,25 @@ export let Calendar = defineComponent({
         }
       },
       page(amount) {
+        if (api.isPageDisabled(amount)) return
         showMonth(addMonthsToMonth(firstMonth.value, amount))
         // TODO("Multiple months"): "visible" means any shown month.
         if (monthOf(focusedDate.value) !== firstMonth.value) {
-          // TODO("Bounds"): clamp to `min`/`max`.
-          focusedDate.value = addMonths(focusedDate.value, amount)
+          focusedDate.value = clamp(addMonths(focusedDate.value, amount))
         }
         announcement.value = heading.value
+      },
+      isPageDisabled(amount) {
+        if (props.disabled) return true
+        let { min, max } = bounds.value
+        let list = months.value
+        // The month before the first visible one ends before `min`, or the month after the last one
+        // starts after `max`.
+        if (amount < 0) {
+          return min !== null && compareMonths(addMonthsToMonth(list[0].key, -1), monthOf(min)) < 0
+        }
+        let last = list[list.length - 1].key
+        return max !== null && compareMonths(addMonthsToMonth(last, 1), monthOf(max)) > 0
       },
     }
 
@@ -286,12 +379,23 @@ export let Calendar = defineComponent({
     })
 
     return () => {
-      let { modelValue, defaultValue, locale, weekStartsOn, ...theirProps } = props
+      let {
+        modelValue,
+        defaultValue,
+        locale,
+        weekStartsOn,
+        disabled,
+        min,
+        max,
+        isDateDisabled,
+        ...theirProps
+      } = props
       let slot = {
         months: months.value,
         heading: heading.value,
         focusedDate: focusedDate.value,
         visibleMonth: firstMonth.value,
+        disabled: props.disabled,
       }
 
       return render({
@@ -355,14 +459,17 @@ export let CalendarCell = defineComponent({
 
     let day = computed(() => resolveDay(api, month.value.key, props.date))
 
+    // Outside-month and out-of-range cells, and every cell of a disabled root, take no focus.
+    let inert = computed(() => day.value.outsideMonth || day.value.outOfRange || api.disabled.value)
+
     function handleClick() {
-      if (day.value.outsideMonth) return
+      if (inert.value) return
       api.focus(props.date)
       api.select(props.date)
     }
 
     function handleKeyDown(event: KeyboardEvent) {
-      if (day.value.outsideMonth) return
+      if (inert.value) return
 
       if (event.key === Keys.Enter || event.key === Keys.Space) {
         event.preventDefault()
@@ -385,12 +492,17 @@ export let CalendarCell = defineComponent({
         'aria-label': attrs['aria-label'] ?? slot.label,
         'aria-selected': slot.selected && !slot.outsideMonth ? 'true' : undefined,
         'aria-current': slot.today ? 'date' : undefined,
-        tabindex: slot.outsideMonth ? undefined : slot.focused ? 0 : -1,
+        tabindex: inert.value ? undefined : slot.focused ? 0 : -1,
         onClick: handleClick,
         onKeydown: handleKeyDown,
       }
 
-      return render({ ourProps, theirProps, slot, attrs, slots, name: 'CalendarCell' })
+      let vnode = render({ ourProps, theirProps, slot, attrs, slots, name: 'CalendarCell' })
+
+      // `render` drops every handler of an element with `aria-disabled`, but a Disabled date still
+      // takes focus and keys (ADR 0002), so the attribute is added afterwards.
+      if (!(slot.disabled || slot.outOfRange) || !isVNode(vnode)) return vnode
+      return cloneVNode(vnode, { 'aria-disabled': 'true' })
     }
   },
 })
@@ -411,13 +523,21 @@ function defineStepButton(name: 'CalendarPrev' | 'CalendarNext', amount: -1 | 1)
         buttonRef
       )
 
+      let disabled = computed(() => api.isPageDisabled(amount))
+
       function handleClick() {
         api.page(amount)
       }
 
       return () => {
-        let ourProps = { ref: buttonRef, type: type.value, onClick: handleClick }
-        return render({ ourProps, theirProps: props, slot: {}, attrs, slots, name })
+        let ourProps = {
+          ref: buttonRef,
+          type: type.value,
+          disabled: disabled.value ? true : undefined,
+          onClick: handleClick,
+        }
+        let slot = { disabled: disabled.value }
+        return render({ ourProps, theirProps: props, slot, attrs, slots, name })
       }
     },
   })
