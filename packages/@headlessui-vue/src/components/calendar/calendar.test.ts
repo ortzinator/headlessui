@@ -272,9 +272,10 @@ describe('Slot props and state', () => {
       number: '26',
       selected: false,
       today: false,
+      focused: false,
       outsideMonth: true,
     })
-    expect(month.weeks[1][0]).toMatchObject({ date: '2026-11-02', selected: true })
+    expect(month.weeks[1][0]).toMatchObject({ date: '2026-11-02', selected: true, focused: true })
   })
 
   it('exposes the cell state as tokens', async () => {
@@ -282,7 +283,7 @@ describe('Slot props and state', () => {
     await nextTick()
 
     let state = (label: string) => getCalendarCell(label)!.getAttribute('data-headlessui-state')
-    expect(state('Monday, November 2, 2026')).toBe('selected')
+    expect(state('Monday, November 2, 2026')).toBe('selected focused')
     expect(state('Sunday, November 15, 2026')).toBe('today')
     expect(state('Monday, October 26, 2026')).toBe('outside-month')
     expect(state('Tuesday, November 3, 2026')).toBe('')

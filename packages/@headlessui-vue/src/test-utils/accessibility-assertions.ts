@@ -1878,6 +1878,25 @@ export function assertCalendarSelection(labels: string[], grid: ParentNode | nul
   }
 }
 
+/**
+ * The roving tab stop: exactly one cell across all grids has `tabindex="0"`, and it's the cell
+ * labelled `label`. With `active`, that cell also holds DOM focus.
+ */
+export function assertCalendarTabStop(
+  label: string,
+  options: { active?: boolean } = {},
+  grid: ParentNode | null = document
+) {
+  try {
+    let stops = getCalendarCells(grid).filter((cell) => cell.getAttribute('tabindex') === '0')
+    expect(stops.map((cell) => cell.getAttribute('aria-label'))).toEqual([label])
+    if (options.active) expect(document.activeElement).toBe(stops[0])
+  } catch (err) {
+    if (err instanceof Error) Error.captureStackTrace(err, assertCalendarTabStop)
+    throw err
+  }
+}
+
 // ---
 
 export function getByText(text: string): HTMLElement | null {

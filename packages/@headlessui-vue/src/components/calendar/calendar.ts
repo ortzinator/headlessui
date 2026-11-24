@@ -2,6 +2,7 @@ import {
   computed,
   defineComponent,
   inject,
+  nextTick,
   provide,
   ref,
   watch,
@@ -11,12 +12,19 @@ import {
   type Ref,
 } from 'vue'
 import { useControllable } from '../../hooks/use-controllable'
+import { Keys } from '../../keyboard'
+import { dom } from '../../utils/dom'
 import { render } from '../../utils/render'
 import {
+  addDays,
+  addMonths,
+  addYears,
+  endOfWeek,
   isDate,
   today as localToday,
   monthOf,
   monthWeeks,
+  startOfWeek,
   toUTC,
   type IsoDate,
   type IsoMonth,
@@ -34,6 +42,8 @@ export interface Day {
   number: string
   selected: boolean
   today: boolean
+  /** Holds the roving tab stop. */
+  focused: boolean
   outsideMonth: boolean
 }
 
@@ -72,9 +82,15 @@ type Formatters = ReturnType<typeof createFormatters>
 interface CalendarState {
   value: ComputedRef<IsoDate | null>
   today: Ref<IsoDate>
+  /** The date holding the roving tab stop. */
+  focusedDate: Ref<IsoDate>
   formatters: ComputedRef<Formatters>
   /** Picks `date` as the value. */
   select(date: IsoDate): void
+  /** Moves the roving tab stop, and DOM focus, to `date`, showing its month. */
+  focus(date: IsoDate): void
+  /** The date a key moves focus to from `date`, or `null` when the key doesn't move focus. */
+  target(date: IsoDate, event: KeyboardEvent): IsoDate | null
 }
 
 let CalendarContext = Symbol('CalendarContext') as InjectionKey<CalendarState>
@@ -92,13 +108,15 @@ function useContext<T>(key: InjectionKey<T>, component: string, parent: string) 
 
 /** A cell's state, resolved against the month of the grid that shows it. */
 function resolveDay(api: CalendarState, month: IsoMonth, date: IsoDate): Day {
+  let outsideMonth = monthOf(date) !== month
   return {
     date,
     label: api.formatters.value.dayLabel(date),
     number: api.formatters.value.dayNumber(date),
     selected: api.value.value === date,
     today: api.today.value === date,
-    outsideMonth: monthOf(date) !== month,
+    focused: !outsideMonth && api.focusedDate.value === date,
+    outsideMonth,
   }
 }
 
@@ -136,20 +154,61 @@ export let Calendar = defineComponent({
     )
 
     let today = ref(localToday())
-    // TODO("Keyboard navigation and roving focus"): the roving tab stop moves.
+    // The roving tab stop. Keys and clicks move it through `api.focus`.
     let focusedDate = ref<IsoDate>(value.value ?? today.value)
     // TODO("Prev/Next", "Multiple months"): the visible months move.
     let firstMonth = ref<IsoMonth>(monthOf(focusedDate.value))
 
     let formatters = computed(() => createFormatters(LOCALE))
 
+    let rootRef = ref<HTMLElement | null>(null)
+
+    // Read on each keydown, so a direction change needs no re-render.
+    function isRtl() {
+      let root = dom(rootRef)
+      if (!root) return false
+      return getComputedStyle(root).direction === 'rtl'
+    }
+
     let api: CalendarState = {
       value,
       today,
+      focusedDate,
       formatters,
       select(date) {
         if (value.value === date) return
         theirOnChange(date)
+      },
+      focus(date) {
+        focusedDate.value = date
+        // TODO("Prev/Next", "Multiple months"): shift the window just far enough.
+        if (monthOf(date) !== firstMonth.value) firstMonth.value = monthOf(date)
+        nextTick(() => {
+          dom(rootRef)?.querySelector<HTMLElement>('[role="gridcell"][tabindex="0"]')?.focus()
+        })
+      },
+      target(date, event) {
+        let back = isRtl() ? 1 : -1
+        switch (event.key) {
+          case Keys.ArrowLeft:
+            return addDays(date, back)
+          case Keys.ArrowRight:
+            return addDays(date, -back)
+          case Keys.ArrowUp:
+            return addDays(date, -7)
+          case Keys.ArrowDown:
+            return addDays(date, 7)
+          case Keys.Home:
+            return startOfWeek(date, WEEK_START)
+          case Keys.End:
+            return endOfWeek(date, WEEK_START)
+          case Keys.PageUp:
+            return event.shiftKey ? addYears(date, -1) : addMonths(date, -1)
+          case Keys.PageDown:
+            return event.shiftKey ? addYears(date, 1) : addMonths(date, 1)
+          default:
+            return null
+        }
       },
     }
 
@@ -179,7 +238,7 @@ export let Calendar = defineComponent({
       let slot = { months: months.value, focusedDate: focusedDate.value }
 
       return render({
-        ourProps: {},
+        ourProps: { ref: rootRef },
         theirProps: { ...attrs, ...theirProps },
         slot,
         attrs,
@@ -235,7 +294,23 @@ export let CalendarCell = defineComponent({
 
     function handleClick() {
       if (day.value.outsideMonth) return
+      api.focus(props.date)
       api.select(props.date)
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (day.value.outsideMonth) return
+
+      if (event.key === Keys.Enter || event.key === Keys.Space) {
+        event.preventDefault()
+        api.select(props.date)
+        return
+      }
+
+      let target = api.target(props.date, event)
+      if (target === null) return
+      event.preventDefault()
+      api.focus(target)
     }
 
     return () => {
@@ -247,7 +322,9 @@ export let CalendarCell = defineComponent({
         'aria-label': attrs['aria-label'] ?? slot.label,
         'aria-selected': slot.selected && !slot.outsideMonth ? 'true' : undefined,
         'aria-current': slot.today ? 'date' : undefined,
+        tabindex: slot.outsideMonth ? undefined : slot.focused ? 0 : -1,
         onClick: handleClick,
+        onKeydown: handleKeyDown,
       }
 
       return render({ ourProps, theirProps, slot, attrs, slots, name: 'CalendarCell' })
