@@ -7,6 +7,7 @@ let testEnvironment = require.resolve('../../jest/time-zone-environment.cjs')
 let dateSensitive = [
   '<rootDir>/src/components/calendar/date.test.ts',
   '<rootDir>/src/components/calendar/calendar-labels.test.ts',
+  '<rootDir>/src/components/calendar/calendar-keyboard.test.ts',
 ]
 
 module.exports = {
