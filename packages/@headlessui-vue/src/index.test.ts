@@ -17,6 +17,8 @@ it('should expose the correct components', () => {
     'Calendar',
     'CalendarCell',
     'CalendarGrid',
+    'CalendarNext',
+    'CalendarPrev',
 
     // Combobox
     'Combobox',

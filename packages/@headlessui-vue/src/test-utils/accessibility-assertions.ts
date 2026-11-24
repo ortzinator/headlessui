@@ -1897,6 +1897,31 @@ export function assertCalendarTabStop(
   }
 }
 
+/** The Calendar's own `aria-live` region. */
+export function getCalendarLiveRegion(): HTMLElement | null {
+  return document.querySelector('[aria-live]')
+}
+
+/**
+ * The live region exists once, is polite and visually hidden, and holds exactly `text`. An empty
+ * `text` means nothing has been announced.
+ */
+export function assertCalendarLiveRegion(text: string, region = getCalendarLiveRegion()) {
+  try {
+    if (region === null) return expect(region).not.toBe(null)
+
+    expect(document.querySelectorAll('[aria-live]')).toHaveLength(1)
+    expect(region).toHaveAttribute('aria-live', 'polite')
+    expect(region).not.toHaveAttribute('aria-hidden')
+    expect(region.style.position).toBe('fixed')
+    expect(region.style.clip).toBe('rect(0px, 0px, 0px, 0px)')
+    expect(region.textContent).toBe(text)
+  } catch (err) {
+    if (err instanceof Error) Error.captureStackTrace(err, assertCalendarLiveRegion)
+    throw err
+  }
+}
+
 // ---
 
 export function getByText(text: string): HTMLElement | null {

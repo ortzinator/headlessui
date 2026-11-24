@@ -1,6 +1,7 @@
 import {
   computed,
   defineComponent,
+  h,
   inject,
   nextTick,
   provide,
@@ -12,12 +13,15 @@ import {
   type Ref,
 } from 'vue'
 import { useControllable } from '../../hooks/use-controllable'
+import { useResolveButtonType } from '../../hooks/use-resolve-button-type'
+import { Hidden } from '../../internal/hidden'
 import { Keys } from '../../keyboard'
 import { dom } from '../../utils/dom'
 import { render } from '../../utils/render'
 import {
   addDays,
   addMonths,
+  addMonthsToMonth,
   addYears,
   endOfWeek,
   isDate,
@@ -70,6 +74,14 @@ function createFormatters(locale: string) {
   }
   return {
     monthLabel: format({ month: 'long', year: 'numeric' }),
+    monthRange: (() => {
+      let formatter = new Intl.DateTimeFormat(locale, {
+        month: 'long',
+        year: 'numeric',
+        timeZone: 'UTC',
+      })
+      return (first: IsoMonth, last: IsoMonth) => formatter.formatRange(toUTC(first), toUTC(last))
+    })(),
     weekdayShort: format({ weekday: 'short' }),
     weekdayLong: format({ weekday: 'long' }),
     dayLabel: format({ dateStyle: 'full' }),
@@ -91,6 +103,8 @@ interface CalendarState {
   focus(date: IsoDate): void
   /** The date a key moves focus to from `date`, or `null` when the key doesn't move focus. */
   target(date: IsoDate, event: KeyboardEvent): IsoDate | null
+  /** Moves the visible months by `amount` and announces the heading. DOM focus stays put. */
+  page(amount: number): void
 }
 
 let CalendarContext = Symbol('CalendarContext') as InjectionKey<CalendarState>
@@ -124,7 +138,10 @@ function resolveDay(api: CalendarState, month: IsoMonth, date: IsoDate): Day {
 
 export let Calendar = defineComponent({
   name: 'Calendar',
-  emits: { 'update:modelValue': (_value: IsoDate) => true },
+  emits: {
+    'update:modelValue': (_value: IsoDate) => true,
+    'update:visibleMonth': (_value: IsoMonth) => true,
+  },
   props: {
     as: { type: [Object, String], default: 'div' },
     // Not type-checked by Vue: an invalid value gets our own warning and is treated as empty.
@@ -156,8 +173,17 @@ export let Calendar = defineComponent({
     let today = ref(localToday())
     // The roving tab stop. Keys and clicks move it through `api.focus`.
     let focusedDate = ref<IsoDate>(value.value ?? today.value)
-    // TODO("Prev/Next", "Multiple months"): the visible months move.
+    // TODO("Controlled visible month"): the `visibleMonth` prop.
     let firstMonth = ref<IsoMonth>(monthOf(focusedDate.value))
+
+    function showMonth(month: IsoMonth) {
+      if (month === firstMonth.value) return
+      firstMonth.value = month
+      emit('update:visibleMonth', month)
+    }
+
+    // What the live region says. Only Prev/Next write it here.
+    let announcement = ref('')
 
     let formatters = computed(() => createFormatters(LOCALE))
 
@@ -181,8 +207,8 @@ export let Calendar = defineComponent({
       },
       focus(date) {
         focusedDate.value = date
-        // TODO("Prev/Next", "Multiple months"): shift the window just far enough.
-        if (monthOf(date) !== firstMonth.value) firstMonth.value = monthOf(date)
+        // TODO("Multiple months"): shift the window just far enough.
+        showMonth(monthOf(date))
         nextTick(() => {
           dom(rootRef)?.querySelector<HTMLElement>('[role="gridcell"][tabindex="0"]')?.focus()
         })
@@ -210,6 +236,15 @@ export let Calendar = defineComponent({
             return null
         }
       },
+      page(amount) {
+        showMonth(addMonthsToMonth(firstMonth.value, amount))
+        // TODO("Multiple months"): "visible" means any shown month.
+        if (monthOf(focusedDate.value) !== firstMonth.value) {
+          // TODO("Bounds"): clamp to `min`/`max`.
+          focusedDate.value = addMonths(focusedDate.value, amount)
+        }
+        announcement.value = heading.value
+      },
     }
 
     provide(CalendarContext, api)
@@ -233,16 +268,32 @@ export let Calendar = defineComponent({
       ]
     })
 
+    let heading = computed(() => {
+      let list = months.value
+      return formatters.value.monthRange(list[0].key, list[list.length - 1].key)
+    })
+
     return () => {
       let { modelValue, defaultValue, ...theirProps } = props
-      let slot = { months: months.value, focusedDate: focusedDate.value }
+      let slot = {
+        months: months.value,
+        heading: heading.value,
+        focusedDate: focusedDate.value,
+        visibleMonth: firstMonth.value,
+      }
 
       return render({
         ourProps: { ref: rootRef },
         theirProps: { ...attrs, ...theirProps },
         slot,
         attrs,
-        slots,
+        slots: {
+          ...slots,
+          default: (slot: Record<string, unknown>) => [
+            ...(slots.default?.(slot) ?? []),
+            h(Hidden, { 'aria-live': 'polite' }, () => announcement.value),
+          ],
+        },
         name: 'Calendar',
       })
     }
@@ -331,3 +382,34 @@ export let CalendarCell = defineComponent({
     }
   },
 })
+
+// ---
+
+function defineStepButton(name: 'CalendarPrev' | 'CalendarNext', amount: -1 | 1) {
+  return defineComponent({
+    name,
+    props: {
+      as: { type: [Object, String], default: 'button' },
+    },
+    setup(props, { attrs, slots }) {
+      let api = useContext(CalendarContext, name, 'Calendar')
+      let buttonRef = ref<HTMLElement | null>(null)
+      let type = useResolveButtonType(
+        computed(() => ({ as: props.as, type: attrs.type })),
+        buttonRef
+      )
+
+      function handleClick() {
+        api.page(amount)
+      }
+
+      return () => {
+        let ourProps = { ref: buttonRef, type: type.value, onClick: handleClick }
+        return render({ ourProps, theirProps: props, slot: {}, attrs, slots, name })
+      }
+    },
+  })
+}
+
+export let CalendarPrev = defineStepButton('CalendarPrev', -1)
+export let CalendarNext = defineStepButton('CalendarNext', 1)
