@@ -13,6 +13,11 @@ import { Calendar, CalendarCell, CalendarGrid } from './calendar'
 
 const render = createRenderTemplate({ Calendar, CalendarGrid, CalendarCell })
 
+// en-US with weeks starting on Monday (the `fw` extension). Locales and week starts are tested in
+// calendar-locale.test.ts.
+beforeAll(() => void (document.documentElement.lang = 'en-US-u-fw-mon'))
+afterAll(() => void (document.documentElement.lang = ''))
+
 function renderAt(instant: string, value: string | null) {
   // Jest 26 takes 'modern' (needed for `setSystemTime`); the installed `@types/jest` is newer.
   ;(jest.useFakeTimers as unknown as (implementation: 'modern') => void)('modern')

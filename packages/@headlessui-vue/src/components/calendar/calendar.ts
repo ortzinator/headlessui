@@ -13,6 +13,7 @@ import {
 import { useControllable } from '../../hooks/use-controllable'
 import { render } from '../../utils/render'
 import {
+  dayOfWeek,
   isDate,
   today as localToday,
   monthOf,
@@ -22,6 +23,7 @@ import {
   type IsoMonth,
   type Weekday,
 } from './date'
+import { resolveLocale, weekInfo } from './locale'
 
 export type { DateRange, IsoDate, IsoMonth } from './date'
 
@@ -32,6 +34,7 @@ export interface Day {
   date: IsoDate
   label: string
   number: string
+  weekend: boolean
   selected: boolean
   today: boolean
   outsideMonth: boolean
@@ -46,10 +49,6 @@ export interface Month {
   /** Always 6 weeks of 7 days */
   weeks: Day[][]
 }
-
-// TODO("Localization and SSR"): the locale and week start come from props and `Intl`.
-const LOCALE = 'en-US'
-const WEEK_START: Weekday = 1
 
 function createFormatters(locale: string) {
   // Every `Intl.DateTimeFormat` gets `timeZone: 'UTC'` and a `toUTC` value, or zones west of UTC
@@ -73,6 +72,7 @@ interface CalendarState {
   value: ComputedRef<IsoDate | null>
   today: Ref<IsoDate>
   formatters: ComputedRef<Formatters>
+  weekend: ComputedRef<Weekday[]>
   /** Picks `date` as the value. */
   select(date: IsoDate): void
 }
@@ -96,6 +96,7 @@ function resolveDay(api: CalendarState, month: IsoMonth, date: IsoDate): Day {
     date,
     label: api.formatters.value.dayLabel(date),
     number: api.formatters.value.dayNumber(date),
+    weekend: api.weekend.value.includes(dayOfWeek(date)),
     selected: api.value.value === date,
     today: api.today.value === date,
     outsideMonth: monthOf(date) !== month,
@@ -112,6 +113,13 @@ export let Calendar = defineComponent({
     // Not type-checked by Vue: an invalid value gets our own warning and is treated as empty.
     modelValue: { type: null as unknown as PropType<IsoDate | null>, default: undefined },
     defaultValue: { type: null as unknown as PropType<IsoDate | null>, default: undefined },
+    /**
+     * A BCP 47 tag. Defaults to the page's `lang`, then the browser's language, then `en-US`. The
+     * server always renders `en-US`, so SSR apps must pass `locale` to hydrate without a mismatch.
+     */
+    locale: { type: String, default: undefined },
+    /** 0 = Sunday … 6 = Saturday. Defaults to the locale's first day, else Monday. */
+    weekStartsOn: { type: Number as PropType<Weekday>, default: undefined },
   },
   inheritAttrs: false,
   setup(props, { emit, attrs, slots }) {
@@ -141,12 +149,16 @@ export let Calendar = defineComponent({
     // TODO("Prev/Next", "Multiple months"): the visible months move.
     let firstMonth = ref<IsoMonth>(monthOf(focusedDate.value))
 
-    let formatters = computed(() => createFormatters(LOCALE))
+    let locale = computed(() => resolveLocale(props.locale))
+    let localeWeek = computed(() => weekInfo(locale.value))
+    let weekStart = computed(() => props.weekStartsOn ?? localeWeek.value.firstDay)
+    let formatters = computed(() => createFormatters(locale.value))
 
     let api: CalendarState = {
       value,
       today,
       formatters,
+      weekend: computed(() => localeWeek.value.weekend),
       select(date) {
         if (value.value === date) return
         theirOnChange(date)
@@ -158,7 +170,7 @@ export let Calendar = defineComponent({
     let months = computed<Month[]>(() => {
       let key = firstMonth.value
       let { monthLabel, weekdayShort, weekdayLong } = formatters.value
-      let weeks = monthWeeks(key, WEEK_START).map((week) =>
+      let weeks = monthWeeks(key, weekStart.value).map((week) =>
         week.map(({ date }) => resolveDay(api, key, date))
       )
       return [
@@ -175,7 +187,7 @@ export let Calendar = defineComponent({
     })
 
     return () => {
-      let { modelValue, defaultValue, ...theirProps } = props
+      let { modelValue, defaultValue, locale, weekStartsOn, ...theirProps } = props
       let slot = { months: months.value, focusedDate: focusedDate.value }
 
       return render({
