@@ -14,6 +14,11 @@ import { Calendar, CalendarCell, CalendarGrid } from './calendar'
 
 const render = createRenderTemplate({ Calendar, CalendarGrid, CalendarCell })
 
+// en-US with weeks starting on Monday (the `fw` extension), so the grids below keep a leading
+// outside-month row. Locales and week starts are tested in calendar-locale.test.ts.
+beforeAll(() => void (document.documentElement.lang = 'en-US-u-fw-mon'))
+afterAll(() => void (document.documentElement.lang = ''))
+
 // Today is read on mount, so the clock is only stopped while mounting: the interaction helpers wait
 // on real animation frames.
 function renderTemplate(...args: Parameters<typeof render>) {
@@ -270,6 +275,7 @@ describe('Slot props and state', () => {
       date: '2026-10-26',
       label: 'Monday, October 26, 2026',
       number: '26',
+      weekend: false,
       selected: false,
       today: false,
       focused: false,
@@ -284,7 +290,8 @@ describe('Slot props and state', () => {
 
     let state = (label: string) => getCalendarCell(label)!.getAttribute('data-headlessui-state')
     expect(state('Monday, November 2, 2026')).toBe('selected focused')
-    expect(state('Sunday, November 15, 2026')).toBe('today')
+    expect(state('Sunday, November 15, 2026')).toBe('weekend today')
+    expect(state('Saturday, October 31, 2026')).toBe('weekend outside-month')
     expect(state('Monday, October 26, 2026')).toBe('outside-month')
     expect(state('Tuesday, November 3, 2026')).toBe('')
   })

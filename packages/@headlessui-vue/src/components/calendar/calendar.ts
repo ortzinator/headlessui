@@ -23,6 +23,7 @@ import {
   addMonths,
   addMonthsToMonth,
   addYears,
+  dayOfWeek,
   endOfWeek,
   isDate,
   today as localToday,
@@ -34,6 +35,7 @@ import {
   type IsoMonth,
   type Weekday,
 } from './date'
+import { resolveLocale, weekInfo } from './locale'
 
 export type { DateRange, IsoDate, IsoMonth } from './date'
 
@@ -44,6 +46,7 @@ export interface Day {
   date: IsoDate
   label: string
   number: string
+  weekend: boolean
   selected: boolean
   today: boolean
   /** Holds the roving tab stop. */
@@ -60,10 +63,6 @@ export interface Month {
   /** Always 6 weeks of 7 days */
   weeks: Day[][]
 }
-
-// TODO("Localization and SSR"): the locale and week start come from props and `Intl`.
-const LOCALE = 'en-US'
-const WEEK_START: Weekday = 1
 
 function createFormatters(locale: string) {
   // Every `Intl.DateTimeFormat` gets `timeZone: 'UTC'` and a `toUTC` value, or zones west of UTC
@@ -97,6 +96,7 @@ interface CalendarState {
   /** The date holding the roving tab stop. */
   focusedDate: Ref<IsoDate>
   formatters: ComputedRef<Formatters>
+  weekend: ComputedRef<Weekday[]>
   /** Picks `date` as the value. */
   select(date: IsoDate): void
   /** Moves the roving tab stop, and DOM focus, to `date`, showing its month. */
@@ -127,6 +127,7 @@ function resolveDay(api: CalendarState, month: IsoMonth, date: IsoDate): Day {
     date,
     label: api.formatters.value.dayLabel(date),
     number: api.formatters.value.dayNumber(date),
+    weekend: api.weekend.value.includes(dayOfWeek(date)),
     selected: api.value.value === date,
     today: api.today.value === date,
     focused: !outsideMonth && api.focusedDate.value === date,
@@ -147,6 +148,13 @@ export let Calendar = defineComponent({
     // Not type-checked by Vue: an invalid value gets our own warning and is treated as empty.
     modelValue: { type: null as unknown as PropType<IsoDate | null>, default: undefined },
     defaultValue: { type: null as unknown as PropType<IsoDate | null>, default: undefined },
+    /**
+     * A BCP 47 tag. Defaults to the page's `lang`, then the browser's language, then `en-US`. The
+     * server always renders `en-US`, so SSR apps must pass `locale` to hydrate without a mismatch.
+     */
+    locale: { type: String, default: undefined },
+    /** 0 = Sunday … 6 = Saturday. Defaults to the locale's first day, else Monday. */
+    weekStartsOn: { type: Number as PropType<Weekday>, default: undefined },
   },
   inheritAttrs: false,
   setup(props, { emit, attrs, slots }) {
@@ -185,7 +193,10 @@ export let Calendar = defineComponent({
     // What the live region says. Only Prev/Next write it here.
     let announcement = ref('')
 
-    let formatters = computed(() => createFormatters(LOCALE))
+    let locale = computed(() => resolveLocale(props.locale))
+    let localeWeek = computed(() => weekInfo(locale.value))
+    let weekStart = computed(() => props.weekStartsOn ?? localeWeek.value.firstDay)
+    let formatters = computed(() => createFormatters(locale.value))
 
     let rootRef = ref<HTMLElement | null>(null)
 
@@ -201,6 +212,7 @@ export let Calendar = defineComponent({
       today,
       focusedDate,
       formatters,
+      weekend: computed(() => localeWeek.value.weekend),
       select(date) {
         if (value.value === date) return
         theirOnChange(date)
@@ -225,9 +237,9 @@ export let Calendar = defineComponent({
           case Keys.ArrowDown:
             return addDays(date, 7)
           case Keys.Home:
-            return startOfWeek(date, WEEK_START)
+            return startOfWeek(date, weekStart.value)
           case Keys.End:
-            return endOfWeek(date, WEEK_START)
+            return endOfWeek(date, weekStart.value)
           case Keys.PageUp:
             return event.shiftKey ? addYears(date, -1) : addMonths(date, -1)
           case Keys.PageDown:
@@ -252,7 +264,7 @@ export let Calendar = defineComponent({
     let months = computed<Month[]>(() => {
       let key = firstMonth.value
       let { monthLabel, weekdayShort, weekdayLong } = formatters.value
-      let weeks = monthWeeks(key, WEEK_START).map((week) =>
+      let weeks = monthWeeks(key, weekStart.value).map((week) =>
         week.map(({ date }) => resolveDay(api, key, date))
       )
       return [
@@ -274,7 +286,7 @@ export let Calendar = defineComponent({
     })
 
     return () => {
-      let { modelValue, defaultValue, ...theirProps } = props
+      let { modelValue, defaultValue, locale, weekStartsOn, ...theirProps } = props
       let slot = {
         months: months.value,
         heading: heading.value,

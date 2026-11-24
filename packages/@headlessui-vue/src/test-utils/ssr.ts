@@ -1,4 +1,4 @@
-import { createApp, createSSRApp, nextTick } from 'vue'
+import { createSSRApp, nextTick } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { env } from '../utils/env'
 
@@ -15,7 +15,7 @@ export async function renderSSR(component: any, rootProps: any = {}) {
   return {
     contents,
     async hydrate() {
-      let app = createApp(component, rootProps)
+      let app = createSSRApp(component, rootProps)
       app.mount(container)
 
       await nextTick()

@@ -16,6 +16,11 @@ import { Calendar, CalendarCell, CalendarGrid } from './calendar'
 
 const render = createRenderTemplate({ Calendar, CalendarGrid, CalendarCell })
 
+// en-US with weeks starting on Monday (the `fw` extension), which the Home/End rows assume. Locales
+// and week starts are tested in calendar-locale.test.ts.
+beforeAll(() => void (document.documentElement.lang = 'en-US-u-fw-mon'))
+afterAll(() => void (document.documentElement.lang = ''))
+
 // November 15, 2026 in both New York and Kiritimati.
 const NOW = '2026-11-15T08:00:00Z'
 
