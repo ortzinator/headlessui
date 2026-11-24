@@ -149,6 +149,21 @@ describe('State Data Attributes', () => {
     )
   })
 
+  it('writes camelCase slot props as kebab-case tokens', () => {
+    renderTemplate({
+      template: html`
+        <Dummy id="result" as="div" :slot="{outsideMonth: true, rangeStart: true, inRange: false}">
+          <div>test</div>
+        </Dummy>
+      `,
+    })
+
+    expect(document.getElementById('result')).toHaveAttribute(
+      'data-headlessui-state',
+      'outside-month range-start'
+    )
+  })
+
   it('as=template', () => {
     renderTemplate({
       template: html`

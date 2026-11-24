@@ -1,4 +1,11 @@
+import type { DateRange, IsoDate } from './index'
 import * as HeadlessUI from './index'
+
+it('should expose the Calendar value types', () => {
+  let date: IsoDate = '2026-11-24'
+  let range: DateRange = { start: '2026-11-24', end: '2026-11-30' }
+  expect(range.start).toBe(date)
+})
 
 /**
  * Looks a bit of a silly test, however this ensures that we don't accidentally expose something to
@@ -6,6 +13,11 @@ import * as HeadlessUI from './index'
  */
 it('should expose the correct components', () => {
   expect(Object.keys(HeadlessUI).sort((a, z) => a.localeCompare(z))).toEqual([
+    // Calendar
+    'Calendar',
+    'CalendarCell',
+    'CalendarGrid',
+
     // Combobox
     'Combobox',
     'ComboboxButton',

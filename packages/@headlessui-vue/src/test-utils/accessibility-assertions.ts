@@ -1803,6 +1803,83 @@ export function assertNotInert(element: HTMLElement | null) {
 
 // ---
 
+export function getCalendarGrids(): HTMLElement[] {
+  return Array.from(document.querySelectorAll('[role="grid"]'))
+}
+
+export function getCalendarGrid(): HTMLElement | null {
+  return document.querySelector('[role="grid"]')
+}
+
+export function getCalendarCells(grid: ParentNode | null = document): HTMLElement[] {
+  return Array.from(grid?.querySelectorAll<HTMLElement>('[role="gridcell"]') ?? [])
+}
+
+/** The cell whose accessible name is `label`, e.g. "Sunday, November 15, 2026". */
+export function getCalendarCell(
+  label: string,
+  grid: ParentNode | null = document
+): HTMLElement | null {
+  return getCalendarCells(grid).find((cell) => cell.getAttribute('aria-label') === label) ?? null
+}
+
+export function assertCalendarGrid(options: { name: string }, grid = getCalendarGrid()) {
+  try {
+    if (grid === null) return expect(grid).not.toBe(null)
+
+    expect(grid).toHaveAttribute('role', 'grid')
+
+    let labelledby = grid.getAttribute('aria-labelledby')
+    let name = labelledby
+      ? labelledby
+          .split(' ')
+          .map((id) => document.getElementById(id)?.textContent?.trim())
+          .join(' ')
+      : grid.getAttribute('aria-label')
+    expect(name).toBe(options.name)
+  } catch (err) {
+    if (err instanceof Error) Error.captureStackTrace(err, assertCalendarGrid)
+    throw err
+  }
+}
+
+export function assertCalendarCell(
+  options: { label?: string; selected?: boolean; today?: boolean },
+  cell: HTMLElement | null
+) {
+  try {
+    if (cell === null) return expect(cell).not.toBe(null)
+
+    expect(cell).toHaveAttribute('role', 'gridcell')
+
+    if (options.label !== undefined) expect(cell).toHaveAttribute('aria-label', options.label)
+
+    if (options.selected === true) expect(cell).toHaveAttribute('aria-selected', 'true')
+    if (options.selected === false) expect(cell).not.toHaveAttribute('aria-selected')
+
+    if (options.today === true) expect(cell).toHaveAttribute('aria-current', 'date')
+    if (options.today === false) expect(cell).not.toHaveAttribute('aria-current')
+  } catch (err) {
+    if (err instanceof Error) Error.captureStackTrace(err, assertCalendarCell)
+    throw err
+  }
+}
+
+/** Exactly the cells labelled `labels` are selected (`aria-selected`), in DOM order. */
+export function assertCalendarSelection(labels: string[], grid: ParentNode | null = document) {
+  try {
+    let selected = getCalendarCells(grid)
+      .filter((cell) => cell.getAttribute('aria-selected') === 'true')
+      .map((cell) => cell.getAttribute('aria-label'))
+    expect(selected).toEqual(labels)
+  } catch (err) {
+    if (err instanceof Error) Error.captureStackTrace(err, assertCalendarSelection)
+    throw err
+  }
+}
+
+// ---
+
 export function getByText(text: string): HTMLElement | null {
   let walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT, {
     acceptNode(node: HTMLElement) {

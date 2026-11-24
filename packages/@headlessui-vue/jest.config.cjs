@@ -4,7 +4,10 @@ let testEnvironment = require.resolve('../../jest/time-zone-environment.cjs')
 
 // Files whose results can depend on the local time zone. They run a second time under UTC+14, where
 // a date built from local time lands on the next day. Add the label and DST tests here.
-let dateSensitive = ['<rootDir>/src/components/calendar/date.test.ts']
+let dateSensitive = [
+  '<rootDir>/src/components/calendar/date.test.ts',
+  '<rootDir>/src/components/calendar/calendar-labels.test.ts',
+]
 
 module.exports = {
   projects: [

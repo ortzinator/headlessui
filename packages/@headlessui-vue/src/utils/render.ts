@@ -100,7 +100,8 @@ function _render({
         exposeState = true
       }
       if (v === true) {
-        states.push(k)
+        // `outsideMonth` → `outside-month`
+        states.push(k.replace(/[A-Z]/g, (char) => `-${char.toLowerCase()}`))
       }
     }
 
