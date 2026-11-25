@@ -30,10 +30,10 @@ import {
   dayOfWeek,
   endOfWeek,
   isDate,
+  isMonth,
   today as localToday,
   monthOf,
   monthWeeks,
-  parseDate,
   parseMonth,
   startOfWeek,
   toUTC,
@@ -155,6 +155,13 @@ function resolveDay(api: CalendarState, month: IsoMonth, date: IsoDate): Day {
   }
 }
 
+/** How many months `to` is after `from`. */
+function monthsBetween(from: IsoMonth, to: IsoMonth) {
+  let a = parseMonth(from)!
+  let b = parseMonth(to)!
+  return (b.year - a.year) * 12 + (b.month - a.month)
+}
+
 function isMonthCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0
 }
@@ -189,6 +196,29 @@ export let Calendar = defineComponent({
     // How many consecutive months are shown. Not type-checked by Vue: an invalid count gets our own
     // warning and is treated as 1.
     months: { type: null as unknown as PropType<number>, default: 1 },
+    /**
+     * The first visible month (`YYYY-MM`), for `v-model:visibleMonth`. Not clamped to the bounds.
+     * Setting it from outside moves the tab stop by as many months and announces the heading. There
+     * are no month or year components; bind your own controls, such as a year `<select>`:
+     *
+     * ```vue
+     * <Calendar v-model="value" v-model:visibleMonth="visibleMonth" v-slot="{ months }">
+     *   <select
+     *     aria-label="Year"
+     *     :value="visibleMonth.slice(0, 4)"
+     *     @change="visibleMonth = `${$event.target.value}${visibleMonth.slice(4)}`"
+     *   >
+     *     <option v-for="year in [2025, 2026, 2027]" :key="year" :value="String(year)">
+     *       {{ year }}
+     *     </option>
+     *   </select>
+     *   <CalendarGrid v-for="month in months" :key="month.key" :month="month">…</CalendarGrid>
+     * </Calendar>
+     * ```
+     */
+    // Not type-checked by Vue: an invalid month gets our own warning, and is ignored.
+    visibleMonth: { type: null as unknown as PropType<IsoMonth>, default: undefined },
+    defaultVisibleMonth: { type: null as unknown as PropType<IsoMonth>, default: undefined },
   },
   inheritAttrs: false,
   setup(props, { emit, attrs, slots }) {
@@ -277,8 +307,29 @@ export let Calendar = defineComponent({
     let focusedDate = ref<IsoDate>(
       value.value !== null && !isOutOfRange(value.value) ? value.value : clamp(today.value)
     )
-    // TODO("Controlled visible month"): the `visibleMonth` prop.
-    let firstMonth = ref<IsoMonth>(monthOf(focusedDate.value))
+
+    let [rawVisibleMonth, setVisibleMonth] = useControllable(
+      computed(() => props.visibleMonth),
+      (month: unknown) => emit('update:visibleMonth', month as IsoMonth),
+      computed(() => props.defaultVisibleMonth)
+    )
+
+    watch(
+      rawVisibleMonth,
+      (raw) => {
+        if (!__DEV__ || raw == null || isMonth(raw)) return
+        console.warn(
+          `<Calendar /> received an invalid visibleMonth: ${JSON.stringify(raw)}. ` +
+            'Expected a YYYY-MM month. It is ignored.'
+        )
+      },
+      { immediate: true }
+    )
+
+    // The first visible month. A valid `visibleMonth` sets it; otherwise it's the tab stop's month.
+    let firstMonth = ref<IsoMonth>(
+      isMonth(rawVisibleMonth.value) ? rawVisibleMonth.value : monthOf(focusedDate.value)
+    )
     let lastMonth = computed(() => addMonthsToMonth(firstMonth.value, count.value - 1))
 
     function isShown(month: IsoMonth) {
@@ -287,20 +338,33 @@ export let Calendar = defineComponent({
       )
     }
 
+    // A window set by `visibleMonth` that doesn't show the initial tab stop moves it by as many months.
+    if (!isShown(monthOf(focusedDate.value))) {
+      let amount = monthsBetween(monthOf(focusedDate.value), firstMonth.value)
+      focusedDate.value = clamp(addMonths(focusedDate.value, amount))
+    }
+
     // A runtime `months` change keeps the first month and adds or removes grids at the end. A tab
     // stop in a removed month moves to the same day in the new last month. DOM focus stays put,
     // nothing is announced and nothing is emitted, because the first month didn't change.
     watch(count, () => {
-      let from = parseDate(focusedDate.value)!
-      let to = parseMonth(lastMonth.value)!
-      let amount = (to.year - from.year) * 12 + (to.month - from.month)
+      let amount = monthsBetween(monthOf(focusedDate.value), lastMonth.value)
       if (amount < 0) focusedDate.value = clamp(addMonths(focusedDate.value, amount))
     })
 
     function showMonth(month: IsoMonth) {
       if (month === firstMonth.value) return
       firstMonth.value = month
-      emit('update:visibleMonth', month)
+      setVisibleMonth(month)
+    }
+
+    /** Shifts the months just far enough to show `month`: it becomes the last shown month going
+     * forward, or the first going back. */
+    function reveal(month: IsoMonth) {
+      if (compareMonths(month, firstMonth.value) < 0) showMonth(month)
+      else if (compareMonths(month, lastMonth.value) > 0) {
+        showMonth(addMonthsToMonth(month, 1 - count.value))
+      }
     }
 
     // What the live region says. Only Prev/Next write it here.
@@ -340,13 +404,7 @@ export let Calendar = defineComponent({
         if (props.disabled) return
         date = clamp(date)
         focusedDate.value = date
-        // A month that isn't shown shifts the months just far enough: it becomes the last shown month
-        // going forward, or the first going back.
-        let month = monthOf(date)
-        if (compareMonths(month, firstMonth.value) < 0) showMonth(month)
-        else if (compareMonths(month, lastMonth.value) > 0) {
-          showMonth(addMonthsToMonth(month, 1 - count.value))
-        }
+        reveal(monthOf(date))
         nextTick(() => {
           dom(rootRef)?.querySelector<HTMLElement>('[role="gridcell"][tabindex="0"]')?.focus()
         })
@@ -422,6 +480,32 @@ export let Calendar = defineComponent({
       return formatters.value.monthRange(list[0].key, list[list.length - 1].key)
     })
 
+    // Outside changes. DOM focus never moves here.
+    // - `visibleMonth` set from outside (not our own emit echoed back) shows that month without
+    //   emitting, moves the tab stop by as many months and announces the heading. A value set in the
+    //   same tick takes the tab stop instead, if the new window shows it.
+    // - Any other value change (a pick in the Calendar is already focused and shown, so it's a no-op)
+    //   moves the tab stop to the value if it's in range, and shifts the months just far enough to
+    //   show it, quietly. `null` or an out-of-range value leaves everything put.
+    watch([rawVisibleMonth, value], ([month, date], [, oldDate]) => {
+      let valueChanged = date !== oldDate && date !== null && !isOutOfRange(date)
+
+      if (isMonth(month) && month !== firstMonth.value) {
+        let amount = monthsBetween(firstMonth.value, month)
+        firstMonth.value = month
+        focusedDate.value =
+          valueChanged && isShown(monthOf(date!))
+            ? date!
+            : clamp(addMonths(focusedDate.value, amount))
+        announcement.value = heading.value
+        return
+      }
+
+      if (!valueChanged) return
+      focusedDate.value = date!
+      reveal(monthOf(date!))
+    })
+
     return () => {
       let {
         modelValue,
@@ -433,6 +517,8 @@ export let Calendar = defineComponent({
         max,
         isDateDisabled,
         months: _months,
+        visibleMonth,
+        defaultVisibleMonth,
         ...theirProps
       } = props
       let slot = {
