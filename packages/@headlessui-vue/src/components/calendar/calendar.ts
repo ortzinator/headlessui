@@ -17,10 +17,11 @@ import {
 import { useControllable } from '../../hooks/use-controllable'
 import { useOutsideClick } from '../../hooks/use-outside-click'
 import { useResolveButtonType } from '../../hooks/use-resolve-button-type'
-import { Hidden } from '../../internal/hidden'
+import { Hidden, Features as HiddenFeatures } from '../../internal/hidden'
 import { Keys } from '../../keyboard'
 import { dom } from '../../utils/dom'
-import { render } from '../../utils/render'
+import { objectToFormEntries } from '../../utils/form'
+import { compact, render } from '../../utils/render'
 import {
   addDays,
   addMonths,
@@ -233,6 +234,13 @@ export let Calendar = defineComponent({
     weekStartsOn: { type: Number as PropType<Weekday>, default: undefined },
     /** No cell takes focus or accepts a click, and Prev/Next are disabled. */
     disabled: { type: Boolean, default: false },
+    /**
+     * Submits the value with a form: `name=YYYY-MM-DD`, or `name[start]` and `name[end]` in range
+     * mode. A Pending range submits the committed one, and no value submits nothing.
+     */
+    name: { type: String, default: undefined },
+    /** The `id` of the form the hidden inputs belong to, as on Listbox. */
+    form: { type: String, default: undefined },
     // Inclusive bounds. Not type-checked by Vue: an invalid bound gets our own warning and is ignored.
     min: { type: null as unknown as PropType<IsoDate>, default: undefined },
     max: { type: null as unknown as PropType<IsoDate>, default: undefined },
@@ -656,8 +664,12 @@ export let Calendar = defineComponent({
         range,
         visibleMonth,
         defaultVisibleMonth,
+        name,
+        form,
         ...theirProps
       } = props
+      // Never the preview: while pending, the committed range is what gets submitted.
+      let submitted = range ? committed.value : value.value
       let slot = {
         months: months.value,
         heading: heading.value,
@@ -678,6 +690,25 @@ export let Calendar = defineComponent({
           default: (slot: Record<string, unknown>) => [
             ...(slots.default?.(slot) ?? []),
             h(Hidden, { 'aria-live': 'polite' }, () => announcement.value),
+            ...(name != null && submitted != null
+              ? objectToFormEntries({ [name]: submitted }).map(([name, value]) =>
+                  h(
+                    Hidden,
+                    compact({
+                      features: HiddenFeatures.Hidden,
+                      key: name,
+                      as: 'input',
+                      type: 'hidden',
+                      hidden: true,
+                      readOnly: true,
+                      form,
+                      disabled,
+                      name,
+                      value,
+                    })
+                  )
+                )
+              : []),
           ],
         },
         name: 'Calendar',
