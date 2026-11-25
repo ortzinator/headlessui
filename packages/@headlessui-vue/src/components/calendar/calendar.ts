@@ -33,6 +33,8 @@ import {
   today as localToday,
   monthOf,
   monthWeeks,
+  parseDate,
+  parseMonth,
   startOfWeek,
   toUTC,
   type IsoDate,
@@ -153,6 +155,10 @@ function resolveDay(api: CalendarState, month: IsoMonth, date: IsoDate): Day {
   }
 }
 
+function isMonthCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0
+}
+
 // ---
 
 export let Calendar = defineComponent({
@@ -180,6 +186,9 @@ export let Calendar = defineComponent({
     max: { type: null as unknown as PropType<IsoDate>, default: undefined },
     /** Marks Disabled dates: they still take focus, but can't be selected. */
     isDateDisabled: { type: Function as PropType<(date: IsoDate) => boolean>, default: undefined },
+    // How many consecutive months are shown. Not type-checked by Vue: an invalid count gets our own
+    // warning and is treated as 1.
+    months: { type: null as unknown as PropType<number>, default: 1 },
   },
   inheritAttrs: false,
   setup(props, { emit, attrs, slots }) {
@@ -248,6 +257,20 @@ export let Calendar = defineComponent({
       return date
     }
 
+    let count = computed(() => (isMonthCount(props.months) ? props.months : 1))
+
+    watch(
+      () => props.months,
+      (months) => {
+        if (!__DEV__ || isMonthCount(months)) return
+        console.warn(
+          `<Calendar /> received an invalid months: ${JSON.stringify(months)}. ` +
+            'Expected a positive integer. It is treated as 1.'
+        )
+      },
+      { immediate: true }
+    )
+
     let today = ref(localToday())
     // The roving tab stop. Keys and clicks move it through `api.focus`. It starts on the value if it's
     // in range, else today if it's in range, else the nearest bound.
@@ -256,6 +279,23 @@ export let Calendar = defineComponent({
     )
     // TODO("Controlled visible month"): the `visibleMonth` prop.
     let firstMonth = ref<IsoMonth>(monthOf(focusedDate.value))
+    let lastMonth = computed(() => addMonthsToMonth(firstMonth.value, count.value - 1))
+
+    function isShown(month: IsoMonth) {
+      return (
+        compareMonths(month, firstMonth.value) >= 0 && compareMonths(month, lastMonth.value) <= 0
+      )
+    }
+
+    // A runtime `months` change keeps the first month and adds or removes grids at the end. A tab
+    // stop in a removed month moves to the same day in the new last month. DOM focus stays put,
+    // nothing is announced and nothing is emitted, because the first month didn't change.
+    watch(count, () => {
+      let from = parseDate(focusedDate.value)!
+      let to = parseMonth(lastMonth.value)!
+      let amount = (to.year - from.year) * 12 + (to.month - from.month)
+      if (amount < 0) focusedDate.value = clamp(addMonths(focusedDate.value, amount))
+    })
 
     function showMonth(month: IsoMonth) {
       if (month === firstMonth.value) return
@@ -300,8 +340,13 @@ export let Calendar = defineComponent({
         if (props.disabled) return
         date = clamp(date)
         focusedDate.value = date
-        // TODO("Multiple months"): shift the window just far enough.
-        showMonth(monthOf(date))
+        // A month that isn't shown shifts the months just far enough: it becomes the last shown month
+        // going forward, or the first going back.
+        let month = monthOf(date)
+        if (compareMonths(month, firstMonth.value) < 0) showMonth(month)
+        else if (compareMonths(month, lastMonth.value) > 0) {
+          showMonth(addMonthsToMonth(month, 1 - count.value))
+        }
         nextTick(() => {
           dom(rootRef)?.querySelector<HTMLElement>('[role="gridcell"][tabindex="0"]')?.focus()
         })
@@ -332,8 +377,7 @@ export let Calendar = defineComponent({
       page(amount) {
         if (api.isPageDisabled(amount)) return
         showMonth(addMonthsToMonth(firstMonth.value, amount))
-        // TODO("Multiple months"): "visible" means any shown month.
-        if (monthOf(focusedDate.value) !== firstMonth.value) {
+        if (!isShown(monthOf(focusedDate.value))) {
           focusedDate.value = clamp(addMonths(focusedDate.value, amount))
         }
         announcement.value = heading.value
@@ -355,13 +399,13 @@ export let Calendar = defineComponent({
     provide(CalendarContext, api)
 
     let months = computed<Month[]>(() => {
-      let key = firstMonth.value
       let { monthLabel, weekdayShort, weekdayLong } = formatters.value
-      let weeks = monthWeeks(key, weekStart.value).map((week) =>
-        week.map(({ date }) => resolveDay(api, key, date))
-      )
-      return [
-        {
+      return Array.from({ length: count.value }, (_, i) => {
+        let key = addMonthsToMonth(firstMonth.value, i)
+        let weeks = monthWeeks(key, weekStart.value).map((week) =>
+          week.map(({ date }) => resolveDay(api, key, date))
+        )
+        return {
           key,
           label: monthLabel(key),
           weekdays: weeks[0].map(({ date }) => ({
@@ -369,8 +413,8 @@ export let Calendar = defineComponent({
             long: weekdayLong(date),
           })),
           weeks,
-        },
-      ]
+        }
+      })
     })
 
     let heading = computed(() => {
@@ -388,6 +432,7 @@ export let Calendar = defineComponent({
         min,
         max,
         isDateDisabled,
+        months: _months,
         ...theirProps
       } = props
       let slot = {
