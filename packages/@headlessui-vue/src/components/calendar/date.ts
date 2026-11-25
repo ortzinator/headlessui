@@ -55,17 +55,16 @@ export function isMonth(value: unknown): value is IsoMonth {
   return parseMonth(value) !== null
 }
 
-// Strictly zero-padded ISO strings sort lexically, so comparing the strings compares the dates.
-
-/** Negative, zero or positive as `a` is before, equal to or after `b`. */
-export function compareDates(a: IsoDate, b: IsoDate): -1 | 0 | 1 {
+/**
+ * Negative, zero or positive as `a` is before, equal to or after `b`. Strictly zero-padded ISO
+ * strings sort lexically, so comparing the strings compares the dates or months.
+ */
+function compareIso(a: string, b: string): -1 | 0 | 1 {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
-/** Negative, zero or positive as `a` is before, equal to or after `b`. */
-export function compareMonths(a: IsoMonth, b: IsoMonth): -1 | 0 | 1 {
-  return a < b ? -1 : a > b ? 1 : 0
-}
+export let compareDates: (a: IsoDate, b: IsoDate) => -1 | 0 | 1 = compareIso
+export let compareMonths: (a: IsoMonth, b: IsoMonth) => -1 | 0 | 1 = compareIso
 
 export function monthOf(date: IsoDate): IsoMonth {
   return date.slice(0, 7) as IsoMonth

@@ -22,6 +22,7 @@ import { Keys } from '../../keyboard'
 import { dom } from '../../utils/dom'
 import { objectToFormEntries } from '../../utils/form'
 import { compact, render } from '../../utils/render'
+import { useBounds } from './bounds'
 import {
   addDays,
   addMonths,
@@ -31,7 +32,6 @@ import {
   compareMonths,
   dayOfWeek,
   endOfWeek,
-  isDate,
   isMonth,
   today as localToday,
   monthOf,
@@ -44,11 +44,13 @@ import {
   type IsoMonth,
   type Weekday,
 } from './date'
+import { useDevWarning } from './dev-warning'
+import { useLiveRegion } from './live-region'
 import { resolveLocale, weekInfo } from './locale'
+import { useRangePicking } from './range-picking'
+import { useCalendarValue } from './value'
 
 export type { DateRange, IsoDate, IsoMonth } from './date'
-
-declare let __DEV__: boolean
 
 /** One day of a `Month`; the same fields as the `CalendarCell` slot props. */
 export interface Day {
@@ -78,41 +80,48 @@ export interface Month {
   label: string
   /** 7 items, starting on the week-start day */
   weekdays: { short: string; long: string }[]
-  /** Always 6 weeks of 7 days */
+  /**
+   * Always 6 weeks of 7 days. To drop a sixth week made only of Outside-month dates, skip it with
+   * `v-if`:
+   *
+   * ```vue
+   * <template v-for="(week, i) in month.weeks" :key="i">
+   *   <tr v-if="!week.every((day) => day.outsideMonth)">
+   *     <CalendarCell v-for="day in week" :key="day.date" :date="day.date" />
+   *   </tr>
+   * </template>
+   * ```
+   */
   weeks: Day[][]
 }
 
 function createFormatters(locale: string) {
   // Every `Intl.DateTimeFormat` gets `timeZone: 'UTC'` and a `toUTC` value, or zones west of UTC
   // show the previous day.
+  let formatter = (options: Intl.DateTimeFormatOptions) =>
+    new Intl.DateTimeFormat(locale, { ...options, timeZone: 'UTC' })
   let format = (options: Intl.DateTimeFormatOptions) => {
-    let formatter = new Intl.DateTimeFormat(locale, { ...options, timeZone: 'UTC' })
-    return (value: IsoDate | IsoMonth) => formatter.format(toUTC(value))
+    let it = formatter(options)
+    return (value: IsoDate | IsoMonth) => it.format(toUTC(value))
+  }
+  let formatRange = <T extends IsoDate | IsoMonth>(options: Intl.DateTimeFormatOptions) => {
+    let it = formatter(options)
+    return (start: T, end: T) => it.formatRange(toUTC(start), toUTC(end))
   }
   return {
     monthLabel: format({ month: 'long', year: 'numeric' }),
-    monthRange: (() => {
-      let formatter = new Intl.DateTimeFormat(locale, {
-        month: 'long',
-        year: 'numeric',
-        timeZone: 'UTC',
-      })
-      return (first: IsoMonth, last: IsoMonth) => formatter.formatRange(toUTC(first), toUTC(last))
-    })(),
+    monthRange: formatRange<IsoMonth>({ month: 'long', year: 'numeric' }),
     weekdayShort: format({ weekday: 'short' }),
     weekdayLong: format({ weekday: 'long' }),
     dayLabel: format({ dateStyle: 'full' }),
     dayNumber: format({ day: 'numeric' }),
-    dateRange: (() => {
-      let formatter = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' })
-      return (start: IsoDate, end: IsoDate) => formatter.formatRange(toUTC(start), toUTC(end))
-    })(),
+    dateRange: formatRange<IsoDate>({ dateStyle: 'medium' }),
   }
 }
 
 type Formatters = ReturnType<typeof createFormatters>
 
-interface CalendarState {
+type StateDefinition = {
   /** The `range` prop. */
   range: ComputedRef<boolean>
   /** The value in single mode. */
@@ -138,32 +147,46 @@ interface CalendarState {
   /** Moves the roving tab stop, and DOM focus, to `date`, showing its month. */
   focus(date: IsoDate): void
   /** The date a key moves focus to from `date`, or `null` when the key doesn't move focus. */
-  target(date: IsoDate, event: KeyboardEvent): IsoDate | null
-  /** Moves the visible months by `amount` and announces the heading. DOM focus stays put. */
-  page(amount: -1 | 1): void
-  /** Whether `page(amount)` is blocked by the bounds or the root's `disabled`. */
-  isPageDisabled(amount: -1 | 1): boolean
+  keyTarget(date: IsoDate, event: KeyboardEvent): IsoDate | null
+  /**
+   * Prev/Next: moves the visible months back or forward by one month and announces the heading.
+   * DOM focus stays put.
+   */
+  stepMonth(amount: -1 | 1): void
+  /** Whether `stepMonth(amount)` is blocked by the bounds or the root's `disabled`. */
+  isStepDisabled(amount: -1 | 1): boolean
 }
 
-let CalendarContext = Symbol('CalendarContext') as InjectionKey<CalendarState>
+let CalendarContext = Symbol('CalendarContext') as InjectionKey<StateDefinition>
 let CalendarGridContext = Symbol('CalendarGridContext') as InjectionKey<ComputedRef<Month>>
 
-function useContext<T>(key: InjectionKey<T>, component: string, parent: string) {
-  let context = inject(key, null)
+function useCalendarContext(component: string) {
+  let context = inject(CalendarContext, null)
   if (context === null) {
-    let err = new Error(`<${component} /> is missing a parent <${parent} /> component.`)
-    if (Error.captureStackTrace) Error.captureStackTrace(err, useContext)
+    let err = new Error(`<${component} /> is missing a parent <Calendar /> component.`)
+    if (Error.captureStackTrace) Error.captureStackTrace(err, useCalendarContext)
+    throw err
+  }
+  return context
+}
+
+function useCalendarGridContext(component: string) {
+  let context = inject(CalendarGridContext, null)
+  if (context === null) {
+    let err = new Error(`<${component} /> is missing a parent <CalendarGrid /> component.`)
+    if (Error.captureStackTrace) Error.captureStackTrace(err, useCalendarGridContext)
     throw err
   }
   return context
 }
 
 /** A cell's state, resolved against the month of the grid that shows it. */
-function resolveDay(api: CalendarState, month: IsoMonth, date: IsoDate): Day {
+function resolveDay(api: StateDefinition, month: IsoMonth, date: IsoDate): Day {
   let outsideMonth = monthOf(date) !== month
   let outOfRange = api.isOutOfRange(date)
   let range = api.displayedRange.value
-  let inRange = range !== null && date >= range.start && date <= range.end
+  let inRange =
+    range !== null && compareDates(date, range.start) >= 0 && compareDates(date, range.end) <= 0
   return {
     date,
     label: api.formatters.value.dayLabel(date),
@@ -186,17 +209,6 @@ function monthsBetween(from: IsoMonth, to: IsoMonth) {
   let a = parseMonth(from)!
   let b = parseMonth(to)!
   return (b.year - a.year) * 12 + (b.month - a.month)
-}
-
-function isRange(value: unknown): value is DateRange {
-  if (typeof value !== 'object' || value === null) return false
-  let { start, end } = value as Partial<DateRange>
-  return isDate(start) && isDate(end) && compareDates(start, end) <= 0
-}
-
-/** `a` and `b` in order. */
-function ordered(a: IsoDate, b: IsoDate): DateRange {
-  return compareDates(a, b) <= 0 ? { start: a, end: b } : { start: b, end: a }
 }
 
 function isMonthCount(value: unknown): value is number {
@@ -275,120 +287,28 @@ export let Calendar = defineComponent({
   },
   inheritAttrs: false,
   setup(props, { emit, attrs, slots }) {
-    let [rawValue, theirOnChange] = useControllable(
-      computed(() => props.modelValue),
-      (value: unknown) => emit('update:modelValue', value as IsoDate | DateRange),
-      computed(() => props.defaultValue)
-    )
-
-    // Single mode's date, and range mode's committed range. A value of the wrong shape for the mode
-    // is treated as empty.
-    let value = computed(() => (!props.range && isDate(rawValue.value) ? rawValue.value : null))
-    let committed = computed(() => (props.range && isRange(rawValue.value) ? rawValue.value : null))
-
-    // The first pick of a Pending range, and the cell under the pointer while it's over a grid.
-    let anchor = ref<IsoDate | null>(null)
-    let hovered = ref<IsoDate | null>(null)
-
-    // The date the tab stop goes to for the value: the date, or the range's start.
-    let valueDate = computed(() => (props.range ? committed.value?.start ?? null : value.value))
-    // Identifies the value across copies of the same range.
-    let valueKey = computed(() =>
-      props.range
-        ? committed.value && `${committed.value.start}/${committed.value.end}`
-        : value.value
-    )
-    // The key of the range this Calendar just committed, so its echo isn't an outside change.
-    let commitKey: string | null = null
-
-    watch(
-      [rawValue, () => props.range] as const,
-      ([raw, range]) => {
-        if (!__DEV__ || raw == null) return
-        let json = JSON.stringify(raw)
-        let { start, end } = (typeof raw === 'object' ? raw : {}) as Partial<DateRange>
-        let message: string | null = null
-        if (!range) {
-          if (isDate(raw)) return
-          message =
-            start !== undefined && end !== undefined
-              ? `<Calendar /> received a range: ${json}, but range is not set. ` +
-                'Expected a YYYY-MM-DD date or null.'
-              : `<Calendar /> received an invalid value: ${json}. ` +
-                'Expected a YYYY-MM-DD date or null.'
-        } else {
-          if (isRange(raw)) return
-          message = isDate(raw)
-            ? `<Calendar range /> received a date: ${json}, but range is set. ` +
-              'Expected a { start, end } range or null.'
-            : isDate(start) && isDate(end)
-              ? `<Calendar range /> received a range whose start (${start}) is after its end ` +
-                `(${end}).`
-              : `<Calendar range /> received an invalid value: ${json}. ` +
-                'Expected a { start, end } range of YYYY-MM-DD dates or null.'
-        }
-        console.warn(`${message} It is treated as empty.`)
-      },
-      { immediate: true }
-    )
-
-    // An invalid bound is ignored, and `min > max` ignores both.
-    let bounds = computed(() => {
-      let min = isDate(props.min) ? props.min : null
-      let max = isDate(props.max) ? props.max : null
-      if (min !== null && max !== null && compareDates(min, max) > 0)
-        return { min: null, max: null }
-      return { min, max }
+    let { value, committed, setValue, valueDate, valueKey } = useCalendarValue({
+      modelValue: () => props.modelValue,
+      defaultValue: () => props.defaultValue,
+      range: () => props.range,
+      onChange: (value) => emit('update:modelValue', value),
     })
 
-    watch(
-      () => [props.min, props.max] as const,
-      ([min, max]) => {
-        if (!__DEV__) return
-        for (let [name, bound] of [
-          ['min', min],
-          ['max', max],
-        ] as const) {
-          if (bound == null || isDate(bound)) continue
-          console.warn(
-            `<Calendar /> received an invalid ${name}: ${JSON.stringify(bound)}. ` +
-              `Expected a YYYY-MM-DD date. The ${name} is ignored.`
-          )
-        }
-        if (isDate(min) && isDate(max) && compareDates(min, max) > 0) {
-          console.warn(
-            `<Calendar /> received a min (${min}) after its max (${max}). Both are ignored.`
-          )
-        }
-      },
-      { immediate: true }
+    let { bounds, isOutOfRange, clamp } = useBounds(
+      () => props.min,
+      () => props.max
     )
 
-    function isOutOfRange(date: IsoDate) {
-      let { min, max } = bounds.value
-      return (min !== null && date < min) || (max !== null && date > max)
-    }
+    // How many months are shown.
+    let monthCount = computed(() => (isMonthCount(props.months) ? props.months : 1))
 
-    /** The nearest date to `date` within the bounds. */
-    function clamp(date: IsoDate): IsoDate {
-      let { min, max } = bounds.value
-      if (min !== null && date < min) return min
-      if (max !== null && date > max) return max
-      return date
-    }
-
-    let count = computed(() => (isMonthCount(props.months) ? props.months : 1))
-
-    watch(
+    useDevWarning(
       () => props.months,
-      (months) => {
-        if (!__DEV__ || isMonthCount(months)) return
-        console.warn(
-          `<Calendar /> received an invalid months: ${JSON.stringify(months)}. ` +
+      (months) =>
+        isMonthCount(months)
+          ? null
+          : `<Calendar /> received an invalid months: ${JSON.stringify(months)}. ` +
             'Expected a positive integer. It is treated as 1.'
-        )
-      },
-      { immediate: true }
     )
 
     let today = ref(localToday())
@@ -400,29 +320,29 @@ export let Calendar = defineComponent({
         : clamp(today.value)
     )
 
+    /** Moves the tab stop by `amount` months, clamped to the end of the month and to the bounds. */
+    function moveTabStopByMonths(amount: number) {
+      focusedDate.value = clamp(addMonths(focusedDate.value, amount))
+    }
+
     let [rawVisibleMonth, setVisibleMonth] = useControllable(
       computed(() => props.visibleMonth),
       (month: unknown) => emit('update:visibleMonth', month as IsoMonth),
       computed(() => props.defaultVisibleMonth)
     )
 
-    watch(
-      rawVisibleMonth,
-      (raw) => {
-        if (!__DEV__ || raw == null || isMonth(raw)) return
-        console.warn(
-          `<Calendar /> received an invalid visibleMonth: ${JSON.stringify(raw)}. ` +
-            'Expected a YYYY-MM month. It is ignored.'
-        )
-      },
-      { immediate: true }
+    useDevWarning(rawVisibleMonth, (raw) =>
+      raw == null || isMonth(raw)
+        ? null
+        : `<Calendar /> received an invalid visibleMonth: ${JSON.stringify(raw)}. ` +
+          'Expected a YYYY-MM month. It is ignored.'
     )
 
     // The first visible month. A valid `visibleMonth` sets it; otherwise it's the tab stop's month.
     let firstMonth = ref<IsoMonth>(
       isMonth(rawVisibleMonth.value) ? rawVisibleMonth.value : monthOf(focusedDate.value)
     )
-    let lastMonth = computed(() => addMonthsToMonth(firstMonth.value, count.value - 1))
+    let lastMonth = computed(() => addMonthsToMonth(firstMonth.value, monthCount.value - 1))
 
     function isShown(month: IsoMonth) {
       return (
@@ -432,16 +352,15 @@ export let Calendar = defineComponent({
 
     // A window set by `visibleMonth` that doesn't show the initial tab stop moves it by as many months.
     if (!isShown(monthOf(focusedDate.value))) {
-      let amount = monthsBetween(monthOf(focusedDate.value), firstMonth.value)
-      focusedDate.value = clamp(addMonths(focusedDate.value, amount))
+      moveTabStopByMonths(monthsBetween(monthOf(focusedDate.value), firstMonth.value))
     }
 
     // A runtime `months` change keeps the first month and adds or removes grids at the end. A tab
     // stop in a removed month moves to the same day in the new last month. DOM focus stays put,
     // nothing is announced and nothing is emitted, because the first month didn't change.
-    watch(count, () => {
+    watch(monthCount, () => {
       let amount = monthsBetween(monthOf(focusedDate.value), lastMonth.value)
-      if (amount < 0) focusedDate.value = clamp(addMonths(focusedDate.value, amount))
+      if (amount < 0) moveTabStopByMonths(amount)
     })
 
     function showMonth(month: IsoMonth) {
@@ -455,21 +374,18 @@ export let Calendar = defineComponent({
     function reveal(month: IsoMonth) {
       if (compareMonths(month, firstMonth.value) < 0) showMonth(month)
       else if (compareMonths(month, lastMonth.value) > 0) {
-        showMonth(addMonthsToMonth(month, 1 - count.value))
+        showMonth(addMonthsToMonth(month, 1 - monthCount.value))
       }
     }
 
-    // What the live region says. Each announcement is a new node, so a screen reader reads it even
-    // when it repeats the last one's text.
-    let announcement = ref<{ text: string; id: number } | null>(null)
-    function announce(text: string) {
-      announcement.value = { text, id: (announcement.value?.id ?? 0) + 1 }
-    }
+    let liveRegion = useLiveRegion()
 
     let locale = computed(() => resolveLocale(props.locale))
     let localeWeek = computed(() => weekInfo(locale.value))
     let weekStart = computed(() => props.weekStartsOn ?? localeWeek.value.firstDay)
     let formatters = computed(() => createFormatters(locale.value))
+
+    let heading = computed(() => formatters.value.monthRange(firstMonth.value, lastMonth.value))
 
     let rootRef = ref<HTMLElement | null>(null)
 
@@ -480,15 +396,13 @@ export let Calendar = defineComponent({
       return getComputedStyle(root).direction === 'rtl'
     }
 
-    let displayedRange = computed(() => {
-      if (anchor.value === null) return committed.value
-      return ordered(anchor.value, hovered.value ?? focusedDate.value)
-    })
+    let rangePicking = useRangePicking({ committed, focusedDate })
+    let { anchor } = rangePicking
 
-    let api: CalendarState = {
+    let api: StateDefinition = {
       range: computed(() => props.range),
       value,
-      displayedRange,
+      displayedRange: rangePicking.displayedRange,
       today,
       focusedDate,
       formatters,
@@ -496,33 +410,22 @@ export let Calendar = defineComponent({
       disabled: computed(() => props.disabled),
       isOutOfRange,
       hover(date) {
-        hovered.value = date
+        rangePicking.hovered.value = date
       },
-      cancel() {
-        if (anchor.value === null) return false
-        anchor.value = null
-        return true
-      },
+      cancel: rangePicking.cancel,
       isDisabled(date) {
         return props.disabled || (props.isDateDisabled?.(date) ?? false)
       },
       select(date) {
         if (isOutOfRange(date) || api.isDisabled(date)) return
         if (!props.range) {
-          if (value.value !== date) theirOnChange(date)
+          if (value.value !== date) setValue(date)
           return
         }
-        if (anchor.value === null) {
-          anchor.value = date
-          return
-        }
-        let range = ordered(anchor.value, date)
-        anchor.value = null
-        // Only the immediate echo of this commit is ours: a parent that ignores it never echoes it.
-        commitKey = `${range.start}/${range.end}`
-        nextTick(() => (commitKey = null))
-        announce(formatters.value.dateRange(range.start, range.end))
-        theirOnChange(range)
+        let range = rangePicking.pick(date)
+        if (range === null) return
+        liveRegion.announce(formatters.value.dateRange(range.start, range.end))
+        setValue(range)
       },
       focus(date) {
         if (props.disabled) return
@@ -533,7 +436,7 @@ export let Calendar = defineComponent({
           dom(rootRef)?.querySelector<HTMLElement>('[role="gridcell"][tabindex="0"]')?.focus()
         })
       },
-      target(date, event) {
+      keyTarget(date, event) {
         let back = isRtl() ? 1 : -1
         switch (event.key) {
           case Keys.ArrowLeft:
@@ -556,25 +459,23 @@ export let Calendar = defineComponent({
             return null
         }
       },
-      page(amount) {
-        if (api.isPageDisabled(amount)) return
+      stepMonth(amount) {
+        if (api.isStepDisabled(amount)) return
         showMonth(addMonthsToMonth(firstMonth.value, amount))
-        if (!isShown(monthOf(focusedDate.value))) {
-          focusedDate.value = clamp(addMonths(focusedDate.value, amount))
-        }
-        announce(heading.value)
+        if (!isShown(monthOf(focusedDate.value))) moveTabStopByMonths(amount)
+        liveRegion.announce(heading.value)
       },
-      isPageDisabled(amount) {
+      isStepDisabled(amount) {
         if (props.disabled) return true
         let { min, max } = bounds.value
-        let list = months.value
         // The month before the first visible one ends before `min`, or the month after the last one
         // starts after `max`.
         if (amount < 0) {
-          return min !== null && compareMonths(addMonthsToMonth(list[0].key, -1), monthOf(min)) < 0
+          return (
+            min !== null && compareMonths(addMonthsToMonth(firstMonth.value, -1), monthOf(min)) < 0
+          )
         }
-        let last = list[list.length - 1].key
-        return max !== null && compareMonths(addMonthsToMonth(last, 1), monthOf(max)) > 0
+        return max !== null && compareMonths(addMonthsToMonth(lastMonth.value, 1), monthOf(max)) > 0
       },
     }
 
@@ -601,7 +502,7 @@ export let Calendar = defineComponent({
 
     let months = computed<Month[]>(() => {
       let { monthLabel, weekdayShort, weekdayLong } = formatters.value
-      return Array.from({ length: count.value }, (_, i) => {
+      return Array.from({ length: monthCount.value }, (_, i) => {
         let key = addMonthsToMonth(firstMonth.value, i)
         let weeks = monthWeeks(key, weekStart.value).map((week) =>
           week.map(({ date }) => resolveDay(api, key, date))
@@ -618,11 +519,6 @@ export let Calendar = defineComponent({
       })
     })
 
-    let heading = computed(() => {
-      let list = months.value
-      return formatters.value.monthRange(list[0].key, list[list.length - 1].key)
-    })
-
     // Outside changes. DOM focus never moves here.
     // - `visibleMonth` set from outside (not our own emit echoed back) shows that month without
     //   emitting, moves the tab stop by as many months and announces the heading. A value set in the
@@ -630,24 +526,20 @@ export let Calendar = defineComponent({
     // - Any other value change (a single-mode pick in the Calendar is already focused and shown, so
     //   it's a no-op) moves the tab stop to the value (a range's start) if it's in range, and shifts
     //   the months just far enough to show it, quietly. `null` or an out-of-range value leaves
-    //   everything put. In range mode it also drops a Pending range; a range this Calendar just
-    //   committed is not an outside change.
+    //   everything put. In range mode it also drops a Pending range; the echo of a range this
+    //   Calendar just committed is not an outside change.
     watch([rawVisibleMonth, valueKey], ([month, key], [, oldKey]) => {
       let date = valueDate.value
-      let changed = key !== oldKey
-      let ours = changed && key !== null && key === commitKey
-      if (changed) commitKey = null
-      if (changed && !ours) anchor.value = null
-      let valueChanged = changed && !ours && date !== null && !isOutOfRange(date)
+      let changed = key !== oldKey && !rangePicking.isOwnCommit(key)
+      if (changed) anchor.value = null
+      let valueChanged = changed && date !== null && !isOutOfRange(date)
 
       if (isMonth(month) && month !== firstMonth.value) {
         let amount = monthsBetween(firstMonth.value, month)
         firstMonth.value = month
-        focusedDate.value =
-          valueChanged && isShown(monthOf(date!))
-            ? date!
-            : clamp(addMonths(focusedDate.value, amount))
-        announce(heading.value)
+        if (valueChanged && isShown(monthOf(date!))) focusedDate.value = date!
+        else moveTabStopByMonths(amount)
+        liveRegion.announce(heading.value)
         return
       }
 
@@ -695,11 +587,7 @@ export let Calendar = defineComponent({
           ...slots,
           default: (slot: Record<string, unknown>) => [
             ...(slots.default?.(slot) ?? []),
-            h(Hidden, { 'aria-live': 'polite' }, () =>
-              announcement.value
-                ? h('span', { key: announcement.value.id }, announcement.value.text)
-                : null
-            ),
+            liveRegion.render(),
             ...(name != null && submitted != null
               ? objectToFormEntries({ [name]: submitted }).map(([name, value]) =>
                   h(
@@ -736,7 +624,7 @@ export let CalendarGrid = defineComponent({
     month: { type: Object as PropType<Month>, required: true },
   },
   setup(props, { attrs, slots }) {
-    let api = useContext(CalendarContext, 'CalendarGrid', 'Calendar')
+    let api = useCalendarContext('CalendarGrid')
     provide(
       CalendarGridContext,
       computed(() => props.month)
@@ -760,6 +648,19 @@ export let CalendarGrid = defineComponent({
 
 // ---
 
+/**
+ * One day of a `CalendarGrid`. Every cell is rendered, Outside-month dates included; to hide them,
+ * render an empty cell in their place with `v-if`, so the columns stay aligned:
+ *
+ * ```vue
+ * <tr v-for="(week, i) in month.weeks" :key="i">
+ *   <template v-for="day in week" :key="day.date">
+ *     <CalendarCell v-if="!day.outsideMonth" :date="day.date" />
+ *     <td v-else />
+ *   </template>
+ * </tr>
+ * ```
+ */
 export let CalendarCell = defineComponent({
   name: 'CalendarCell',
   props: {
@@ -767,8 +668,8 @@ export let CalendarCell = defineComponent({
     date: { type: String as PropType<IsoDate>, required: true },
   },
   setup(props, { attrs, slots }) {
-    let api = useContext(CalendarContext, 'CalendarCell', 'Calendar')
-    let month = useContext(CalendarGridContext, 'CalendarCell', 'CalendarGrid')
+    let api = useCalendarContext('CalendarCell')
+    let month = useCalendarGridContext('CalendarCell')
 
     let day = computed(() => resolveDay(api, month.value.key, props.date))
 
@@ -795,7 +696,7 @@ export let CalendarCell = defineComponent({
         return
       }
 
-      let target = api.target(props.date, event)
+      let target = api.keyTarget(props.date, event)
       if (target === null) return
       event.preventDefault()
       api.focus(target)
@@ -835,17 +736,17 @@ function defineStepButton(name: 'CalendarPrev' | 'CalendarNext', amount: -1 | 1)
       as: { type: [Object, String], default: 'button' },
     },
     setup(props, { attrs, slots }) {
-      let api = useContext(CalendarContext, name, 'Calendar')
+      let api = useCalendarContext(name)
       let buttonRef = ref<HTMLElement | null>(null)
       let type = useResolveButtonType(
         computed(() => ({ as: props.as, type: attrs.type })),
         buttonRef
       )
 
-      let disabled = computed(() => api.isPageDisabled(amount))
+      let disabled = computed(() => api.isStepDisabled(amount))
 
       function handleClick() {
-        api.page(amount)
+        api.stepMonth(amount)
       }
 
       return () => {
