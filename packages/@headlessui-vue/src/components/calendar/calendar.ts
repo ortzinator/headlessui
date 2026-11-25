@@ -15,6 +15,7 @@ import {
   type Ref,
 } from 'vue'
 import { useControllable } from '../../hooks/use-controllable'
+import { useOutsideClick } from '../../hooks/use-outside-click'
 import { useResolveButtonType } from '../../hooks/use-resolve-button-type'
 import { Hidden } from '../../internal/hidden'
 import { Keys } from '../../keyboard'
@@ -37,6 +38,7 @@ import {
   parseMonth,
   startOfWeek,
   toUTC,
+  type DateRange,
   type IsoDate,
   type IsoMonth,
   type Weekday,
@@ -62,6 +64,11 @@ export interface Day {
   /** Before `min` or after `max`. */
   outOfRange: boolean
   outsideMonth: boolean
+  /** An end of the displayed range. */
+  rangeStart: boolean
+  rangeEnd: boolean
+  /** Inside the displayed range, ends included. */
+  inRange: boolean
 }
 
 export interface Month {
@@ -95,13 +102,22 @@ function createFormatters(locale: string) {
     weekdayLong: format({ weekday: 'long' }),
     dayLabel: format({ dateStyle: 'full' }),
     dayNumber: format({ day: 'numeric' }),
+    dateRange: (() => {
+      let formatter = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' })
+      return (start: IsoDate, end: IsoDate) => formatter.formatRange(toUTC(start), toUTC(end))
+    })(),
   }
 }
 
 type Formatters = ReturnType<typeof createFormatters>
 
 interface CalendarState {
+  /** The `range` prop. */
+  range: ComputedRef<boolean>
+  /** The value in single mode. */
   value: ComputedRef<IsoDate | null>
+  /** The range the cells show in range mode: the preview while pending, else the committed range. */
+  displayedRange: ComputedRef<DateRange | null>
   today: Ref<IsoDate>
   /** The date holding the roving tab stop. */
   focusedDate: Ref<IsoDate>
@@ -112,7 +128,11 @@ interface CalendarState {
   isOutOfRange(date: IsoDate): boolean
   /** `isDateDisabled`, or the root's `disabled`. */
   isDisabled(date: IsoDate): boolean
-  /** Picks `date` as the value. */
+  /** The cell under the pointer while it's over a grid: the preview runs to it. */
+  hover(date: IsoDate | null): void
+  /** Drops a Pending range, bringing back the committed one. Returns whether one was pending. */
+  cancel(): boolean
+  /** Picks `date`: the value in single mode, an anchor or a commit in range mode. */
   select(date: IsoDate): void
   /** Moves the roving tab stop, and DOM focus, to `date`, showing its month. */
   focus(date: IsoDate): void
@@ -141,17 +161,22 @@ function useContext<T>(key: InjectionKey<T>, component: string, parent: string) 
 function resolveDay(api: CalendarState, month: IsoMonth, date: IsoDate): Day {
   let outsideMonth = monthOf(date) !== month
   let outOfRange = api.isOutOfRange(date)
+  let range = api.displayedRange.value
+  let inRange = range !== null && date >= range.start && date <= range.end
   return {
     date,
     label: api.formatters.value.dayLabel(date),
     number: api.formatters.value.dayNumber(date),
     weekend: api.weekend.value.includes(dayOfWeek(date)),
-    selected: api.value.value === date,
+    selected: api.value.value === date || inRange,
     today: api.today.value === date,
     focused: !outsideMonth && !outOfRange && !api.disabled.value && api.focusedDate.value === date,
     disabled: api.isDisabled(date),
     outOfRange,
     outsideMonth,
+    rangeStart: range?.start === date,
+    rangeEnd: range?.end === date,
+    inRange,
   }
 }
 
@@ -160,6 +185,17 @@ function monthsBetween(from: IsoMonth, to: IsoMonth) {
   let a = parseMonth(from)!
   let b = parseMonth(to)!
   return (b.year - a.year) * 12 + (b.month - a.month)
+}
+
+function isRange(value: unknown): value is DateRange {
+  if (typeof value !== 'object' || value === null) return false
+  let { start, end } = value as Partial<DateRange>
+  return isDate(start) && isDate(end) && compareDates(start, end) <= 0
+}
+
+/** `a` and `b` in order. */
+function ordered(a: IsoDate, b: IsoDate): DateRange {
+  return compareDates(a, b) <= 0 ? { start: a, end: b } : { start: b, end: a }
 }
 
 function isMonthCount(value: unknown): value is number {
@@ -171,14 +207,23 @@ function isMonthCount(value: unknown): value is number {
 export let Calendar = defineComponent({
   name: 'Calendar',
   emits: {
-    'update:modelValue': (_value: IsoDate) => true,
+    'update:modelValue': (_value: IsoDate | DateRange) => true,
     'update:visibleMonth': (_value: IsoMonth) => true,
   },
   props: {
     as: { type: [Object, String], default: 'div' },
     // Not type-checked by Vue: an invalid value gets our own warning and is treated as empty.
-    modelValue: { type: null as unknown as PropType<IsoDate | null>, default: undefined },
-    defaultValue: { type: null as unknown as PropType<IsoDate | null>, default: undefined },
+    // A `{ start, end }` range with `range`, else a date.
+    modelValue: {
+      type: null as unknown as PropType<IsoDate | DateRange | null>,
+      default: undefined,
+    },
+    defaultValue: {
+      type: null as unknown as PropType<IsoDate | DateRange | null>,
+      default: undefined,
+    },
+    /** Selects a `{ start, end }` range in two picks. Changing it drops a Pending range. */
+    range: { type: Boolean, default: false },
     /**
      * A BCP 47 tag. Defaults to the page's `lang`, then the browser's language, then `en-US`. The
      * server always renders `en-US`, so SSR apps must pass `locale` to hydrate without a mismatch.
@@ -224,20 +269,57 @@ export let Calendar = defineComponent({
   setup(props, { emit, attrs, slots }) {
     let [rawValue, theirOnChange] = useControllable(
       computed(() => props.modelValue),
-      (value: unknown) => emit('update:modelValue', value as IsoDate),
+      (value: unknown) => emit('update:modelValue', value as IsoDate | DateRange),
       computed(() => props.defaultValue)
     )
 
-    let value = computed(() => (isDate(rawValue.value) ? rawValue.value : null))
+    // Single mode's date, and range mode's committed range. A value of the wrong shape for the mode
+    // is treated as empty.
+    let value = computed(() => (!props.range && isDate(rawValue.value) ? rawValue.value : null))
+    let committed = computed(() => (props.range && isRange(rawValue.value) ? rawValue.value : null))
+
+    // The first pick of a Pending range, and the cell under the pointer while it's over a grid.
+    let anchor = ref<IsoDate | null>(null)
+    let hovered = ref<IsoDate | null>(null)
+
+    // The date the tab stop goes to for the value: the date, or the range's start.
+    let valueDate = computed(() => (props.range ? committed.value?.start ?? null : value.value))
+    // Identifies the value across copies of the same range.
+    let valueKey = computed(() =>
+      props.range
+        ? committed.value && `${committed.value.start}/${committed.value.end}`
+        : value.value
+    )
+    // The key of the range this Calendar just committed, so its echo isn't an outside change.
+    let commitKey: string | null = null
 
     watch(
-      rawValue,
-      (raw) => {
-        if (!__DEV__ || raw == null || isDate(raw)) return
-        console.warn(
-          `<Calendar /> received an invalid value: ${JSON.stringify(raw)}. ` +
-            'Expected a YYYY-MM-DD date or null. It is treated as empty.'
-        )
+      [rawValue, () => props.range] as const,
+      ([raw, range]) => {
+        if (!__DEV__ || raw == null) return
+        let json = JSON.stringify(raw)
+        let { start, end } = (typeof raw === 'object' ? raw : {}) as Partial<DateRange>
+        let message: string | null = null
+        if (!range) {
+          if (isDate(raw)) return
+          message =
+            start !== undefined && end !== undefined
+              ? `<Calendar /> received a range: ${json}, but range is not set. ` +
+                'Expected a YYYY-MM-DD date or null.'
+              : `<Calendar /> received an invalid value: ${json}. ` +
+                'Expected a YYYY-MM-DD date or null.'
+        } else {
+          if (isRange(raw)) return
+          message = isDate(raw)
+            ? `<Calendar range /> received a date: ${json}, but range is set. ` +
+              'Expected a { start, end } range or null.'
+            : isDate(start) && isDate(end)
+              ? `<Calendar range /> received a range whose start (${start}) is after its end ` +
+                `(${end}).`
+              : `<Calendar range /> received an invalid value: ${json}. ` +
+                'Expected a { start, end } range of YYYY-MM-DD dates or null.'
+        }
+        console.warn(`${message} It is treated as empty.`)
       },
       { immediate: true }
     )
@@ -305,7 +387,9 @@ export let Calendar = defineComponent({
     // The roving tab stop. Keys and clicks move it through `api.focus`. It starts on the value if it's
     // in range, else today if it's in range, else the nearest bound.
     let focusedDate = ref<IsoDate>(
-      value.value !== null && !isOutOfRange(value.value) ? value.value : clamp(today.value)
+      valueDate.value !== null && !isOutOfRange(valueDate.value)
+        ? valueDate.value
+        : clamp(today.value)
     )
 
     let [rawVisibleMonth, setVisibleMonth] = useControllable(
@@ -384,21 +468,47 @@ export let Calendar = defineComponent({
       return getComputedStyle(root).direction === 'rtl'
     }
 
+    let displayedRange = computed(() => {
+      if (anchor.value === null) return committed.value
+      return ordered(anchor.value, hovered.value ?? focusedDate.value)
+    })
+
     let api: CalendarState = {
+      range: computed(() => props.range),
       value,
+      displayedRange,
       today,
       focusedDate,
       formatters,
       weekend: computed(() => localeWeek.value.weekend),
       disabled: computed(() => props.disabled),
       isOutOfRange,
+      hover(date) {
+        hovered.value = date
+      },
+      cancel() {
+        if (anchor.value === null) return false
+        anchor.value = null
+        return true
+      },
       isDisabled(date) {
         return props.disabled || (props.isDateDisabled?.(date) ?? false)
       },
       select(date) {
-        if (value.value === date) return
         if (isOutOfRange(date) || api.isDisabled(date)) return
-        theirOnChange(date)
+        if (!props.range) {
+          if (value.value !== date) theirOnChange(date)
+          return
+        }
+        if (anchor.value === null) {
+          anchor.value = date
+          return
+        }
+        let range = ordered(anchor.value, date)
+        anchor.value = null
+        commitKey = `${range.start}/${range.end}`
+        announcement.value = formatters.value.dateRange(range.start, range.end)
+        theirOnChange(range)
       },
       focus(date) {
         if (props.disabled) return
@@ -456,6 +566,25 @@ export let Calendar = defineComponent({
 
     provide(CalendarContext, api)
 
+    // Blur drops a Pending range and never commits it: focus leaving the root, or a click outside it.
+    watch(() => props.range, api.cancel)
+    useOutsideClick(
+      rootRef,
+      api.cancel,
+      computed(() => anchor.value !== null)
+    )
+
+    function handleFocusOut(event: FocusEvent) {
+      let root = dom(rootRef)
+      if (anchor.value === null || !root) return
+      if (event.relatedTarget instanceof Node && root.contains(event.relatedTarget)) return
+      // Focus can drop to the body for a moment while a key move re-renders the grids, so check
+      // where it settles.
+      nextTick(() => {
+        if (!root!.contains(document.activeElement)) api.cancel()
+      })
+    }
+
     let months = computed<Month[]>(() => {
       let { monthLabel, weekdayShort, weekdayLong } = formatters.value
       return Array.from({ length: count.value }, (_, i) => {
@@ -484,11 +613,18 @@ export let Calendar = defineComponent({
     // - `visibleMonth` set from outside (not our own emit echoed back) shows that month without
     //   emitting, moves the tab stop by as many months and announces the heading. A value set in the
     //   same tick takes the tab stop instead, if the new window shows it.
-    // - Any other value change (a pick in the Calendar is already focused and shown, so it's a no-op)
-    //   moves the tab stop to the value if it's in range, and shifts the months just far enough to
-    //   show it, quietly. `null` or an out-of-range value leaves everything put.
-    watch([rawVisibleMonth, value], ([month, date], [, oldDate]) => {
-      let valueChanged = date !== oldDate && date !== null && !isOutOfRange(date)
+    // - Any other value change (a single-mode pick in the Calendar is already focused and shown, so
+    //   it's a no-op) moves the tab stop to the value (a range's start) if it's in range, and shifts
+    //   the months just far enough to show it, quietly. `null` or an out-of-range value leaves
+    //   everything put. In range mode it also drops a Pending range; a range this Calendar just
+    //   committed is not an outside change.
+    watch([rawVisibleMonth, valueKey], ([month, key], [, oldKey]) => {
+      let date = valueDate.value
+      let changed = key !== oldKey
+      let ours = changed && key !== null && key === commitKey
+      if (changed) commitKey = null
+      if (changed && !ours) anchor.value = null
+      let valueChanged = changed && !ours && date !== null && !isOutOfRange(date)
 
       if (isMonth(month) && month !== firstMonth.value) {
         let amount = monthsBetween(firstMonth.value, month)
@@ -517,6 +653,7 @@ export let Calendar = defineComponent({
         max,
         isDateDisabled,
         months: _months,
+        range,
         visibleMonth,
         defaultVisibleMonth,
         ...theirProps
@@ -526,11 +663,13 @@ export let Calendar = defineComponent({
         heading: heading.value,
         focusedDate: focusedDate.value,
         visibleMonth: firstMonth.value,
+        anchor: anchor.value,
         disabled: props.disabled,
+        pending: anchor.value !== null,
       }
 
       return render({
-        ourProps: { ref: rootRef },
+        ourProps: { ref: rootRef, onFocusout: handleFocusOut },
         theirProps: { ...attrs, ...theirProps },
         slot,
         attrs,
@@ -556,7 +695,7 @@ export let CalendarGrid = defineComponent({
     month: { type: Object as PropType<Month>, required: true },
   },
   setup(props, { attrs, slots }) {
-    useContext(CalendarContext, 'CalendarGrid', 'Calendar')
+    let api = useContext(CalendarContext, 'CalendarGrid', 'Calendar')
     provide(
       CalendarGridContext,
       computed(() => props.month)
@@ -569,6 +708,8 @@ export let CalendarGrid = defineComponent({
       let ourProps = {
         role: 'grid',
         'aria-label': named ? undefined : month.label,
+        'aria-multiselectable': api.range.value ? 'true' : undefined,
+        onPointerleave: () => api.hover(null),
       }
 
       return render({ ourProps, theirProps, slot: {}, attrs, slots, name: 'CalendarGrid' })
@@ -608,6 +749,11 @@ export let CalendarCell = defineComponent({
         return
       }
 
+      if (event.key === Keys.Escape) {
+        if (api.cancel()) event.preventDefault()
+        return
+      }
+
       let target = api.target(props.date, event)
       if (target === null) return
       event.preventDefault()
@@ -626,6 +772,7 @@ export let CalendarCell = defineComponent({
         tabindex: inert.value ? undefined : slot.focused ? 0 : -1,
         onClick: handleClick,
         onKeydown: handleKeyDown,
+        onPointerenter: () => api.hover(props.date),
       }
 
       let vnode = render({ ourProps, theirProps, slot, attrs, slots, name: 'CalendarCell' })

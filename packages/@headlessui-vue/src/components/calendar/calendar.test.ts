@@ -282,6 +282,9 @@ describe('Slot props and state', () => {
       disabled: false,
       outOfRange: false,
       outsideMonth: true,
+      rangeStart: false,
+      rangeEnd: false,
+      inRange: false,
     })
     expect(month.weeks[1][0]).toMatchObject({ date: '2026-11-02', selected: true, focused: true })
   })
@@ -300,7 +303,8 @@ describe('Slot props and state', () => {
 })
 
 describe('Invalid values', () => {
-  it.each([['2026-13-01'], ['2026-2-3'], [42], [{ start: '2026-11-01', end: '2026-11-02' }]])(
+  // A `{ start, end }` range is a mode mismatch, tested with range selection.
+  it.each([['2026-13-01'], ['2026-2-3'], [42], [{ day: '2026-11-01' }]])(
     'warns about the modelValue %j and treats it as empty',
     async (invalid) => {
       let warn = jest.spyOn(console, 'warn').mockImplementation(() => {})
