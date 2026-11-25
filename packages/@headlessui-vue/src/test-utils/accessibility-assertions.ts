@@ -1906,6 +1906,23 @@ export function getCalendarLiveRegion(): HTMLElement | null {
  * The live region exists once, is polite and visually hidden, and holds exactly `text`. An empty
  * `text` means nothing has been announced.
  */
+/**
+ * Records what the Calendar's live region announces from now on: the text of each node inserted
+ * into it. Screen readers announce inserted content even when it repeats the previous text, which
+ * they may skip for an in-place text change. Read the list after an `await`.
+ */
+export function recordCalendarAnnouncements(region = getCalendarLiveRegion()!) {
+  let announcements: string[] = []
+  new MutationObserver((mutations) => {
+    for (let mutation of mutations) {
+      for (let node of Array.from(mutation.addedNodes)) {
+        if (node.textContent) announcements.push(node.textContent)
+      }
+    }
+  }).observe(region, { childList: true, subtree: true })
+  return announcements
+}
+
 export function assertCalendarLiveRegion(text: string, region = getCalendarLiveRegion()) {
   try {
     if (region === null) return expect(region).not.toBe(null)

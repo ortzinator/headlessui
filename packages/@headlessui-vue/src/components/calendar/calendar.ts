@@ -459,8 +459,12 @@ export let Calendar = defineComponent({
       }
     }
 
-    // What the live region says. Only Prev/Next write it here.
-    let announcement = ref('')
+    // What the live region says. Each announcement is a new node, so a screen reader reads it even
+    // when it repeats the last one's text.
+    let announcement = ref<{ text: string; id: number } | null>(null)
+    function announce(text: string) {
+      announcement.value = { text, id: (announcement.value?.id ?? 0) + 1 }
+    }
 
     let locale = computed(() => resolveLocale(props.locale))
     let localeWeek = computed(() => weekInfo(locale.value))
@@ -514,8 +518,10 @@ export let Calendar = defineComponent({
         }
         let range = ordered(anchor.value, date)
         anchor.value = null
+        // Only the immediate echo of this commit is ours: a parent that ignores it never echoes it.
         commitKey = `${range.start}/${range.end}`
-        announcement.value = formatters.value.dateRange(range.start, range.end)
+        nextTick(() => (commitKey = null))
+        announce(formatters.value.dateRange(range.start, range.end))
         theirOnChange(range)
       },
       focus(date) {
@@ -556,7 +562,7 @@ export let Calendar = defineComponent({
         if (!isShown(monthOf(focusedDate.value))) {
           focusedDate.value = clamp(addMonths(focusedDate.value, amount))
         }
-        announcement.value = heading.value
+        announce(heading.value)
       },
       isPageDisabled(amount) {
         if (props.disabled) return true
@@ -641,7 +647,7 @@ export let Calendar = defineComponent({
           valueChanged && isShown(monthOf(date!))
             ? date!
             : clamp(addMonths(focusedDate.value, amount))
-        announcement.value = heading.value
+        announce(heading.value)
         return
       }
 
@@ -689,7 +695,11 @@ export let Calendar = defineComponent({
           ...slots,
           default: (slot: Record<string, unknown>) => [
             ...(slots.default?.(slot) ?? []),
-            h(Hidden, { 'aria-live': 'polite' }, () => announcement.value),
+            h(Hidden, { 'aria-live': 'polite' }, () =>
+              announcement.value
+                ? h('span', { key: announcement.value.id }, announcement.value.text)
+                : null
+            ),
             ...(name != null && submitted != null
               ? objectToFormEntries({ [name]: submitted }).map(([name, value]) =>
                   h(

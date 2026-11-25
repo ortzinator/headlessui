@@ -389,3 +389,56 @@ describe('Invalid bounds', () => {
     }
   })
 })
+
+describe('as="template" cells', () => {
+  function renderTemplateCells(rootAttributes = '') {
+    let changes: unknown[] = []
+    ;(jest.useFakeTimers as unknown as (implementation: 'modern') => void)('modern')
+    jest.setSystemTime(new Date(NOW))
+    try {
+      render({
+        template: `
+          <Calendar ${rootAttributes} @update:modelValue="changes.push($event)" v-slot="{ months }">
+            <CalendarGrid v-for="month in months" :key="month.key" :month="month">
+              <tr v-for="(week, i) in month.weeks" :key="i">
+                <CalendarCell v-for="day in week" :key="day.date" :date="day.date" as="template">
+                  <td>{{ day.number }}</td>
+                </CalendarCell>
+              </tr>
+            </CalendarGrid>
+          </Calendar>
+        `,
+        setup: () => ({
+          changes,
+          isWeekend: (date: string) => [0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay()),
+        }),
+      })
+    } finally {
+      jest.useRealTimers()
+    }
+    return changes
+  }
+
+  it('marks disabled and out-of-range dates with aria-disabled', async () => {
+    renderTemplateCells('default-value="2026-11-10" min="2026-11-05" :is-date-disabled="isWeekend"')
+    await nextTick()
+
+    expect(cell('2026-11-14')).toHaveAttribute('aria-disabled', 'true')
+    expect(cell('2026-11-02')).toHaveAttribute('aria-disabled', 'true')
+    expect(cell('2026-11-13')).not.toHaveAttribute('aria-disabled')
+  })
+
+  it('keeps a disabled date focusable by keys, which Enter then ignores', async () => {
+    let changes = renderTemplateCells('default-value="2026-11-13" :is-date-disabled="isWeekend"')
+    await nextTick()
+    await focus(cell('2026-11-13'))
+
+    await press(Keys.ArrowRight)
+    assertCalendarTabStop(label('2026-11-14'), { active: true })
+    await press(Keys.ArrowRight)
+    assertCalendarTabStop(label('2026-11-15'), { active: true })
+    await press(Keys.Enter)
+
+    expect(changes).toEqual([])
+  })
+})

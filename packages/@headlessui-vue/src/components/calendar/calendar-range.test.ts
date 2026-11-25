@@ -5,6 +5,7 @@ import {
   assertCalendarTabStop,
   getCalendarCell,
   getCalendarGrids,
+  recordCalendarAnnouncements,
 } from '../../test-utils/accessibility-assertions'
 import {
   Keys,
@@ -181,6 +182,19 @@ describe('range', () => {
 
       await click(cell('2026-11-03'))
       assertCalendarLiveRegion('Nov 3 – 7, 2026')
+    })
+
+    it('announces a commit of the same range again', async () => {
+      renderCalendar()
+      await nextTick()
+      let announcements = recordCalendarAnnouncements()
+
+      await click(cell('2026-11-03'))
+      await click(cell('2026-11-07'))
+      await click(cell('2026-11-03'))
+      await click(cell('2026-11-07'))
+
+      expect(announcements).toEqual(['Nov 3 – 7, 2026', 'Nov 3 – 7, 2026'])
     })
 
     it('keeps the committed value until a new range commits', async () => {
@@ -517,6 +531,25 @@ describe('range', () => {
       await nextTick()
 
       assertCalendarTabStop(label('2027-01-04'))
+    })
+
+    it('treats a later outside change to a commit the parent ignored as an outside change', async () => {
+      let value = ref<unknown>(null)
+      renderCalendar(':model-value="value"', () => ({ value }))
+      await nextTick()
+
+      // The parent ignores this commit.
+      await click(cell('2026-11-03'))
+      await click(cell('2026-11-07'))
+      await click(cell('2026-11-20'))
+      expect(anchor()).toBe('2026-11-20')
+
+      value.value = { start: '2026-11-03', end: '2026-11-07' }
+      await nextTick()
+
+      expect(anchor()).toBe('')
+      assertCalendarTabStop(label('2026-11-03'))
+      assertCalendarSelection(labels('2026-11-03', '2026-11-07'))
     })
 
     it('keeps the tab stop on the committing cell', async () => {

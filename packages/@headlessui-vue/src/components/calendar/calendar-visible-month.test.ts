@@ -4,8 +4,9 @@ import {
   assertCalendarTabStop,
   getCalendarCell,
   getCalendarGrids,
+  recordCalendarAnnouncements,
 } from '../../test-utils/accessibility-assertions'
-import { click } from '../../test-utils/interactions'
+import { Keys, click, focus, press } from '../../test-utils/interactions'
 import { createRenderTemplate } from '../../test-utils/vue-testing-library'
 import { Calendar, CalendarCell, CalendarGrid, CalendarNext, CalendarPrev } from './calendar'
 
@@ -168,6 +169,23 @@ describe('visibleMonth and external v-model', () => {
       expect(document.activeElement).not.toBe(cell('2027-11-10'))
       assertCalendarLiveRegion('November 2027')
       expect(changes).toEqual([])
+    })
+
+    it('announces the heading even when it repeats the last announcement', async () => {
+      let { visibleMonth } = renderVisible('default-value="2026-11-10"', '2026-11')
+      await nextTick()
+      let announcements = recordCalendarAnnouncements()
+
+      await click(getPrev())
+      await focus(cell('2026-10-10'))
+      await press(Keys.PageDown)
+      await nextTick()
+      visibleMonth.value = '2026-10'
+      await nextTick()
+      await nextTick()
+
+      expect(gridNames()).toEqual(['October 2026'])
+      expect(announcements).toEqual(['October 2026', 'October 2026'])
     })
 
     it('moves the tab stop even when it would still be shown', async () => {

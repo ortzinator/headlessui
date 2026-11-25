@@ -4,6 +4,7 @@ import {
   assertCalendarLiveRegion,
   assertCalendarTabStop,
   getCalendarCell,
+  recordCalendarAnnouncements,
 } from '../../test-utils/accessibility-assertions'
 import { Keys, click, focus, press } from '../../test-utils/interactions'
 import { createRenderTemplate } from '../../test-utils/vue-testing-library'
@@ -188,6 +189,20 @@ describe('Live region', () => {
 
     expect(changes).toEqual([])
     assertCalendarLiveRegion('')
+  })
+
+  it('announces a repeated heading again, and nothing for the keyboard shift between', async () => {
+    renderCalendar('default-value="2026-11-10"')
+    await nextTick()
+    let announcements = recordCalendarAnnouncements()
+
+    await click(getPrev())
+    await focus(getCalendarCell('Saturday, October 10, 2026'))
+    await press(Keys.PageDown)
+    await click(getPrev())
+
+    expect(announcements).toEqual(['October 2026', 'October 2026'])
+    assertCalendarLiveRegion('October 2026')
   })
 
   it('keeps the last Prev/Next announcement unchanged after a keyboard shift', async () => {
