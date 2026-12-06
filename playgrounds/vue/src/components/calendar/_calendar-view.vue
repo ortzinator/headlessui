@@ -1,13 +1,30 @@
 <script setup lang="ts">
 import { Calendar, CalendarCell, CalendarGrid, CalendarNext, CalendarPrev } from '@headlessui/vue'
+import { computed, useAttrs } from 'vue'
 
 // Every attribute (v-model, range, months, locale, min, max, …) goes to the Calendar.
 defineOptions({ inheritAttrs: false })
 
-defineProps<{
+const props = defineProps<{
   /** Hides Outside-month dates with `v-if`, and drops an all-outside sixth week. */
   hideOutsideMonth?: boolean
+  /**
+   * Shows one-letter weekday headers. Some locales' `short` weekday is the full name (Arabic gives
+   * الثلاثاء), too wide for a day column. The header's `abbr` keeps the long name either way.
+   */
+  narrowWeekdays?: boolean
 }>()
+
+const attrs = useAttrs()
+
+// `date` is `YYYY-MM-DD`: format it at UTC midnight, as the Calendar does, so no zone shifts the day.
+const narrowWeekday = computed(() => {
+  let format = new Intl.DateTimeFormat(attrs.locale as string | undefined, {
+    weekday: 'narrow',
+    timeZone: 'UTC',
+  })
+  return (date: string) => format.format(new Date(`${date}T00:00:00Z`))
+})
 
 type CellState = {
   selected: boolean
@@ -25,11 +42,17 @@ function classNames(...classes: (string | false)[]) {
   return classes.filter(Boolean).join(' ')
 }
 
+const baseCellClass =
+  'relative h-9 w-9 cursor-default select-none p-0 text-center text-sm tabular-nums focus:outline-2 focus:outline-offset-1 focus:outline-indigo-500'
+
 function cellClass(day: CellState) {
+  // A hidden Outside-month cell is blank: no selection, range or hover styling either.
+  if (props.hideOutsideMonth && day.outsideMonth) return baseCellClass
+
   let end = day.rangeStart || day.rangeEnd
   let filled = end || (day.selected && !day.inRange)
   return classNames(
-    'relative h-9 w-9 cursor-default select-none p-0 text-center text-sm tabular-nums focus:outline-2 focus:outline-offset-1 focus:outline-indigo-500',
+    baseCellClass,
     day.inRange && 'bg-indigo-100',
     day.rangeStart && 'rounded-s-full',
     day.rangeEnd && 'rounded-e-full',
@@ -99,13 +122,13 @@ function cellClass(day: CellState) {
         <thead>
           <tr>
             <th
-              v-for="wd in month.weekdays"
+              v-for="(wd, i) in month.weekdays"
               :key="wd.long"
               scope="col"
               :abbr="wd.long"
               class="h-8 min-w-9 px-0.5 text-xs font-medium text-gray-500"
             >
-              {{ wd.short }}
+              {{ narrowWeekdays ? narrowWeekday(month.weeks[0][i].date) : wd.short }}
             </th>
           </tr>
         </thead>

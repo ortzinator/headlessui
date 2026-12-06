@@ -92,7 +92,7 @@ function submit(event: Event) {
       <section class="space-y-2">
         <h3 class="font-semibold text-gray-700">RTL (ar-EG)</h3>
         <div dir="rtl" lang="ar-EG">
-          <CalendarView v-model="rtl" locale="ar-EG" />
+          <CalendarView v-model="rtl" locale="ar-EG" narrow-weekdays />
         </div>
         <p class="font-mono text-xs text-gray-600">value: {{ format(rtl) }}</p>
       </section>
